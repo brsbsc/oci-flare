@@ -24,7 +24,7 @@ import { P as PlusIcon } from "./plus-D1N7ivcz.js";
 import { T as TrashIcon } from "./trash-BLQVX5s-.js";
 import { C as CopyIcon } from "./copy-Bv3ljlPt.js";
 import { G as GlobeIcon } from "./globe-B50gmVkX.js";
-import { networkApi, ID_INPUT_ATTRS, copyText } from "./network-api.js";
+import { networkApi, ID_INPUT_ATTRS, copyText, regionZhName, formatRegionText } from "./network-api.js";
 
 const GaugeIcon = createIcon({
   name: "gauge",
@@ -58,17 +58,17 @@ const TEARDOWN_STEPS = [
   { key: "a_net_del", label: "4. 清理A区专网" },
 ];
 
-const PRESET_LATENCY_REGIONS = [
-  { id: "ap-chuncheon-1", label: "韩国北部（春川）" },
-  { id: "ap-seoul-1", label: "韩国中部（首尔）" },
-  { id: "ap-osaka-1", label: "日本中部（大阪）" },
-  { id: "ap-tokyo-1", label: "日本东部（东京）" },
-  { id: "ap-singapore-1", label: "新加坡" },
-  { id: "us-sanjose-1", label: "美国西部（圣何塞）" },
-  { id: "us-phoenix-1", label: "美国西部（凤凰城）" },
-  { id: "us-ashburn-1", label: "美国东部（阿什本）" },
-  { id: "eu-frankfurt-1", label: "德国中部（法兰克福）" },
-  { id: "uk-london-1", label: "英国南部（伦敦）" },
+const PRESET_LATENCY_REGION_IDS = [
+  "ap-chuncheon-1",
+  "ap-seoul-1",
+  "ap-osaka-1",
+  "ap-tokyo-1",
+  "ap-singapore-1",
+  "us-sanjose-1",
+  "us-phoenix-1",
+  "us-ashburn-1",
+  "eu-frankfurt-1",
+  "uk-london-1",
 ];
 
 function relayStatusTone(st) {
@@ -142,6 +142,7 @@ export const RelayPanel = defineComponent({
     const wizardSubmitting = ref(false);
     const instancesB = ref([]);
     const loadingInstB = ref(false);
+    let wizardNameTouched = false;
     const wizard = reactive({
       name: "",
       regionA: "",
@@ -166,6 +167,10 @@ export const RelayPanel = defineComponent({
     const subTarget = ref("");
     const subConfirmText = ref("");
     const subSubmitting = ref(false);
+    const pendingSubscribed = new Map();
+    let catalogPollTimer = null;
+    let confirmBoxEl = null;
+    let confirmInputEl = null;
 
     // DNS 绑定弹窗
     const dnsDlgOpen = ref(false);
@@ -185,12 +190,25 @@ export const RelayPanel = defineComponent({
     const instBHasIpv6 = computed(() => (selectedInstB.value?.ipv6Addresses?.length || 0) > 0);
     const filteredAvailableRegions = computed(() => {
       const q = regionSearch.value.trim().toLowerCase();
-      return (catalog.value.available || []).filter(
-        (r) => !q || r.regionName.toLowerCase().includes(q) || r.regionKey.toLowerCase().includes(q)
-      );
+      return (catalog.value.available || []).filter((r) => {
+        if (!q) return true;
+        const zh = regionZhName(r.regionName).toLowerCase();
+        return (
+          r.regionName.toLowerCase().includes(q) ||
+          r.regionKey.toLowerCase().includes(q) ||
+          zh.includes(q)
+        );
+      });
     });
 
     let pollGen = 0;
+
+    function clearCatalogPolling() {
+      if (catalogPollTimer) {
+        clearTimeout(catalogPollTimer);
+        catalogPollTimer = null;
+      }
+    }
 
     function clearPolling() {
       pollGen++;
@@ -198,13 +216,68 @@ export const RelayPanel = defineComponent({
         clearTimeout(pollingTimer.value);
         pollingTimer.value = null;
       }
+      clearCatalogPolling();
+    }
+
+    function scheduleCatalogPoll() {
+      clearCatalogPolling();
+      if (!regionDlgOpen.value && !wizardOpen.value) return;
+      const hasPending = (catalog.value.subscribed || []).some((r) => r.status !== "READY");
+      if (!hasPending) return;
+      const gen = pollGen;
+      catalogPollTimer = setTimeout(() => {
+        if (gen !== pollGen) return;
+        loadCatalog(true);
+      }, 5000);
     }
 
     async function loadCatalog(silent = false) {
       if (!props.cfgId) return;
+      const prevNonReady = new Set(
+        (catalog.value.subscribed || []).filter((r) => r.status !== "READY").map((r) => r.regionName)
+      );
+      const prevSubCount = (catalog.value.subscribed || []).length;
       try {
-        catalog.value = await networkApi.regionCatalog(props.cfgId);
+        const raw = await networkApi.regionCatalog(props.cfgId);
+        const subList = [...(raw.subscribed || [])];
+        const subNames = new Set(subList.map((r) => r.regionName));
+        let availList = [...(raw.available || [])];
+
+        for (const [regName, pendingItem] of pendingSubscribed.entries()) {
+          if (subNames.has(regName)) {
+            pendingSubscribed.delete(regName);
+          } else {
+            subList.push(pendingItem);
+            subNames.add(regName);
+            availList = availList.filter((a) => a.regionName !== regName);
+          }
+        }
+
+        const readyCount = subList.filter((r) => r.status === "READY").length;
+        catalog.value = {
+          ...raw,
+          subscribed: subList,
+          available: availList,
+          readyCount,
+          totalSubscribed: subList.length,
+        };
         catalogLoaded.value = true;
+
+        // 若有开通中的区域刚变为 READY，或服务端返回了比全局作用域更多的已订阅区域，同步刷新全局区域列表
+        const newlyReady = subList.filter((r) => r.status === "READY" && prevNonReady.has(r.regionName));
+        if (newlyReady.length > 0) {
+          for (const r of newlyReady) {
+            toast(`区域「${formatRegionText(r.regionName)}」已开通就绪`, "success");
+          }
+          await networkApi.refreshCfgRegions(props.cfgId).catch(() => {});
+          resetScope();
+          await ensureScope(props.defaultRegion || "");
+        } else if (prevSubCount > 0 && subList.length > prevSubCount) {
+          resetScope();
+          await ensureScope(props.defaultRegion || "");
+        }
+
+        scheduleCatalogPoll();
       } catch (e) {
         if (!silent) toast(e.message, "error");
       }
@@ -274,6 +347,12 @@ export const RelayPanel = defineComponent({
       }
     }
 
+    function defaultRelayName(regionA, regionB) {
+      return regionA && regionB
+        ? `${regionA.split("-")[1] || regionA}-to-${regionB.split("-")[1] || regionB}`
+        : "";
+    }
+
     async function openWizard(presetRegionA = "") {
       if (!catalogLoaded.value) await loadCatalog();
       const ready = readyRegions.value;
@@ -281,9 +360,8 @@ export const RelayPanel = defineComponent({
         ? presetRegionA
         : (ready[0]?.regionName || "");
       wizard.regionB = ready.find((r) => r.regionName !== wizard.regionA)?.regionName || "";
-      wizard.name = wizard.regionA && wizard.regionB
-        ? `${wizard.regionA.split("-")[1] || wizard.regionA}-to-${wizard.regionB.split("-")[1] || wizard.regionB}`
-        : "";
+      wizardNameTouched = false;
+      wizard.name = defaultRelayName(wizard.regionA, wizard.regionB);
       wizard.enableIpv6 = false;
       wizard.protocol = "TCP_AND_UDP";
       wizard.listenPort = 0;
@@ -293,8 +371,26 @@ export const RelayPanel = defineComponent({
       if (wizard.regionB) await loadInstancesForRegionB();
     }
 
+    watch(() => wizard.regionA, (newA, oldA) => {
+      if (!wizardOpen.value) return;
+      if (newA && wizard.regionB === newA) {
+        const ready = readyRegions.value;
+        wizard.regionB =
+          (oldA && oldA !== newA && ready.some((r) => r.regionName === oldA) ? oldA : "") ||
+          ready.find((r) => r.regionName !== newA)?.regionName ||
+          "";
+      }
+      if (!wizardNameTouched) {
+        wizard.name = defaultRelayName(wizard.regionA, wizard.regionB);
+      }
+    });
+
     watch(() => wizard.regionB, () => {
-      if (wizardOpen.value) loadInstancesForRegionB();
+      if (!wizardOpen.value) return;
+      if (!wizardNameTouched) {
+        wizard.name = defaultRelayName(wizard.regionA, wizard.regionB);
+      }
+      loadInstancesForRegionB();
     });
 
     watch(instBHasIpv6, (has) => {
@@ -347,9 +443,9 @@ export const RelayPanel = defineComponent({
       latencyOpen.value = true;
       latencyRunning.value = true;
       const seen = new Map();
-      for (const r of PRESET_LATENCY_REGIONS) seen.set(r.id, r.label);
+      for (const id of PRESET_LATENCY_REGION_IDS) seen.set(id, regionZhName(id) || id);
       for (const s of subscribedRegions.value) {
-        if (!seen.has(s.regionName)) seen.set(s.regionName, s.regionName);
+        if (!seen.has(s.regionName)) seen.set(s.regionName, regionZhName(s.regionName) || s.regionName);
       }
       const targets = [...seen.entries()].map(([id, label]) => ({
         id,
@@ -376,6 +472,19 @@ export const RelayPanel = defineComponent({
     }
 
     // 强警示区域订阅
+    function pickSubscribeTarget(regionName) {
+      subTarget.value = regionName;
+      subConfirmText.value = "";
+      queueMicrotask(() => {
+        try {
+          confirmBoxEl?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+        } catch {
+          confirmBoxEl?.scrollIntoView?.();
+        }
+        confirmInputEl?.focus?.();
+      });
+    }
+
     async function openRegionManager() {
       regionDlgOpen.value = true;
       subTarget.value = "";
@@ -383,26 +492,38 @@ export const RelayPanel = defineComponent({
       await loadCatalog();
     }
 
+    watch(regionDlgOpen, (open) => {
+      if (open) scheduleCatalogPoll();
+      else if (!wizardOpen.value) clearCatalogPolling();
+    });
+
     async function confirmSubscribeRegion(e) {
       if (e) e.preventDefault();
-      if (!subTarget.value || subConfirmText.value.trim() !== subTarget.value) {
-        toast(`请准确输入目标区域代码「${subTarget.value}」完成二次确认`, "error");
+      const target = subTarget.value;
+      if (!target || subConfirmText.value.trim() !== target) {
+        toast(`请准确输入目标区域代码「${target}」完成二次确认`, "error");
         return;
       }
       subSubmitting.value = true;
       try {
-        await networkApi.subscribeRegion(props.cfgId, {
-          regionName: subTarget.value,
+        const res = await networkApi.subscribeRegion(props.cfgId, {
+          regionName: target,
           confirmRegion: subConfirmText.value.trim(),
         });
-        toast(`已提交订阅 ${subTarget.value}（通常需数分钟变为 READY 后方可用于建网）`, "success");
+        const availHit = (catalog.value.available || []).find((a) => a.regionName === target);
+        pendingSubscribed.set(target, {
+          regionName: target,
+          regionKey: res?.item?.regionKey || availHit?.regionKey || "",
+          status: (res?.item?.status || "IN_PROGRESS").toUpperCase(),
+          isHomeRegion: false,
+        });
+        toast(`已提交订阅「${formatRegionText(target)}」（通常需数分钟变为已就绪）`, "success");
         subTarget.value = "";
         subConfirmText.value = "";
-        // 清除 useCfgScope 模块级缓存并强制刷新全局区域列表
+        // POST /region-subscriptions 已将新区域写入 D1；直接重载缓存作用域即可，切勿在 OCI 列表延迟窗口立即调 ?refresh=1 覆盖 D1
         resetScope();
-        await networkApi.refreshCfgRegions(props.cfgId).catch(() => {});
         await ensureScope(props.defaultRegion || "");
-        await loadCatalog();
+        await loadCatalog(true);
       } catch (err) {
         toast(err.message, "error");
       } finally {
@@ -506,9 +627,12 @@ export const RelayPanel = defineComponent({
     }
 
     function renderStepBar(r) {
-      const steps = r.status === "tearing_down" || TEARDOWN_STEPS.some((s) => s.key === r.phase || s.key === r.failedPhase)
-        ? TEARDOWN_STEPS
-        : PROVISION_STEPS;
+      const steps =
+        r.status === "tearing_down" ||
+        r.status === "deleted" ||
+        TEARDOWN_STEPS.some((s) => s.key === r.phase || s.key === r.failedPhase)
+          ? TEARDOWN_STEPS
+          : PROVISION_STEPS;
       const currentKey = r.status === "failed" ? (r.failedPhase || r.phase) : r.phase;
       const activeIdx = steps.findIndex((s) => s.key === currentKey);
       return h(
@@ -536,6 +660,7 @@ export const RelayPanel = defineComponent({
     });
     watch(() => props.cfgId, async () => {
       clearPolling();
+      pendingSubscribed.clear();
       catalogLoaded.value = false;
       await Promise.all([loadRelays(), loadCatalog(true)]);
     });
@@ -656,7 +781,7 @@ export const RelayPanel = defineComponent({
                   // 拓扑展示：入口 A (NLB 公网 IP) ⇄ 落地 B (实例内网 IP)
                   h("div", { class: "relay-topo" }, [
                     h("div", { class: "relay-node" }, [
-                      h("span", { class: "text-[11px] text-slate-500" }, `入口区域 A · ${r.regionA}（独立 VCN ${r.state?.a?.vcnCidr || "-"}）`),
+                      h("span", { class: "text-[11px] text-slate-500" }, `入口区域 A · ${formatRegionText(r.regionA)}（独立 VCN ${r.state?.a?.vcnCidr || "-"}）`),
                       h("div", { class: "flex flex-wrap items-center gap-1.5" }, [
                         r.nlbPublicIpv4
                           ? h("span", { class: "net-code-pill" }, [
@@ -692,7 +817,7 @@ export const RelayPanel = defineComponent({
                     ]),
                     h("span", { class: "relay-arrow", "aria-hidden": "true" }, "⇄ DRG/RPC ⇄"),
                     h("div", { class: "relay-node" }, [
-                      h("span", { class: "text-[11px] text-slate-500" }, `落地区域 B · ${r.regionB}`),
+                      h("span", { class: "text-[11px] text-slate-500" }, `落地区域 B · ${formatRegionText(r.regionB)}`),
                       h(
                         "span",
                         { class: "font-mono text-slate-200" },
@@ -739,7 +864,7 @@ export const RelayPanel = defineComponent({
                           return h(
                             "option",
                             { key: r.regionName, value: r.regionName, disabled: !ready },
-                            `${r.regionName}${ms ? ` (${ms}ms)` : ""}${ready ? "" : " · 开通中（不可用）"}`
+                            `${formatRegionText(r.regionName)}${ms ? ` (${ms}ms)` : ""}${ready ? "" : " · 开通中（不可用）"}`
                           );
                         })
                       ),
@@ -756,7 +881,7 @@ export const RelayPanel = defineComponent({
                             return h(
                               "option",
                               { key: r.regionName, value: r.regionName, disabled: !ready },
-                              `${r.regionName}${ready ? "" : " · 开通中（不可用）"}`
+                              `${formatRegionText(r.regionName)}${ready ? "" : " · 开通中（不可用）"}`
                             );
                           })
                       ),
@@ -793,7 +918,10 @@ export const RelayPanel = defineComponent({
                         placeholder: "chuncheon-to-sanjose",
                         value: wizard.name,
                         ...ID_INPUT_ATTRS,
-                        onInput: (e) => (wizard.name = e.target.value),
+                        onInput: (e) => {
+                          wizard.name = e.target.value;
+                          wizardNameTouched = Boolean(wizard.name.trim());
+                        },
                       }),
                   }),
                   h(UiField, { label: "监听协议" }, {
@@ -916,14 +1044,14 @@ export const RelayPanel = defineComponent({
           }
         ),
 
-        // 3. 区域订阅管理弹窗（强二次确认 + 自动刷新 useCfgScope）
+        // 3. 区域订阅管理弹窗（强二次确认 + 中文注释 + 自动刷新 useCfgScope）
         h(
           UiDialog,
           {
             modelValue: regionDlgOpen.value,
             "onUpdate:modelValue": (v) => (regionDlgOpen.value = v),
             title: "区域订阅管理",
-            description: `当前已订阅 ${catalog.value.totalSubscribed} 个区域（PAYG 默认上限通常为 3 个 · 主区域 Home Region：${catalog.value.homeRegion || "-"}）`,
+            description: `当前已订阅 ${catalog.value.totalSubscribed} 个区域（PAYG 默认上限通常为 3 个 · 主区域：${formatRegionText(catalog.value.homeRegion)}）`,
             width: "max-w-2xl",
           },
           {
@@ -934,18 +1062,25 @@ export const RelayPanel = defineComponent({
                   h(
                     "div",
                     { class: "flex flex-wrap gap-2" },
-                    subscribedRegions.value.map((r) =>
-                      h("span", { key: r.regionName, class: "net-code-pill" }, [
-                        r.regionName,
-                        r.isHomeRegion ? h(UiBadge, { tone: "sky" }, { default: () => "Home" }) : null,
-                        h(UiBadge, { tone: r.status === "READY" ? "green" : "amber" }, { default: () => r.status }),
-                      ])
-                    )
+                    subscribedRegions.value.map((r) => {
+                      const zh = regionZhName(r.regionName);
+                      const ready = r.status === "READY";
+                      return h("span", { key: r.regionName, class: "net-code-pill" }, [
+                        zh ? h("span", { class: "font-sans text-slate-100" }, zh) : null,
+                        h("span", { class: "text-slate-400" }, r.regionName),
+                        r.isHomeRegion ? h(UiBadge, { tone: "sky" }, { default: () => "主区域" }) : null,
+                        h(UiBadge, { tone: ready ? "green" : "amber" }, { default: () => (ready ? "已就绪" : `开通中 (${r.status})`) }),
+                      ]);
+                    })
                   ),
                 ]),
                 subTarget.value
-                  ? h("form", { class: "danger-confirm-box", onSubmit: confirmSubscribeRegion }, [
-                      h("div", { class: "font-semibold" }, `高危不可逆操作：确认订阅新区域「${subTarget.value}」？`),
+                  ? h("form", {
+                      class: "danger-confirm-box",
+                      ref: (el) => { confirmBoxEl = el; },
+                      onSubmit: confirmSubscribeRegion,
+                    }, [
+                      h("div", { class: "font-semibold" }, `高危不可逆操作：确认订阅新区域「${formatRegionText(subTarget.value)}」？`),
                       h(
                         "div",
                         null,
@@ -953,6 +1088,8 @@ export const RelayPanel = defineComponent({
                       ),
                       h("input", {
                         class: "field font-mono text-xs",
+                        name: "confirmRegion",
+                        ref: (el) => { confirmInputEl = el; },
                         placeholder: `请输入 ${subTarget.value}`,
                         value: subConfirmText.value,
                         ...ID_INPUT_ATTRS,
@@ -978,33 +1115,46 @@ export const RelayPanel = defineComponent({
                       ]),
                     ])
                   : null,
-                h("div", { class: "space-y-2" }, [
-                  h("input", {
-                    class: "field text-xs",
-                    placeholder: "搜索未订阅区域（如 chuncheon、osaka、singapore）",
-                    value: regionSearch.value,
-                    ...ID_INPUT_ATTRS,
-                    onInput: (e) => (regionSearch.value = e.target.value),
+                h("search", { class: "space-y-2" }, [
+                  h(UiField, { label: "搜索未订阅区域" }, {
+                    default: () =>
+                      h("input", {
+                        type: "search",
+                        name: "regionQuery",
+                        enterkeyhint: "search",
+                        class: "field text-xs",
+                        placeholder: "支持中文、区域代码或三字码（如 春川 / 大阪 / 新加坡 / chuncheon / YNY）",
+                        value: regionSearch.value,
+                        ...ID_INPUT_ATTRS,
+                        onInput: (e) => (regionSearch.value = e.target.value),
+                      }),
                   }),
-                  h(
-                    "div",
-                    { class: "max-h-56 divide-y divide-white/[0.06] overflow-y-auto rounded-lg bg-white/[0.03]" },
-                    filteredAvailableRegions.value.slice(0, 40).map((r) =>
-                      h("div", { key: r.regionName, class: "flex items-center justify-between px-3 py-2" }, [
-                        h("span", { class: "font-mono text-slate-200" }, `${r.regionName} (${r.regionKey})`),
-                        h(
-                          UiButton,
-                          {
-                            size: "sm",
-                            variant: "secondary",
-                            "aria-label": `订阅区域 ${r.regionName}`,
-                            onClick: () => { subTarget.value = r.regionName; subConfirmText.value = ""; },
-                          },
-                          { default: () => "订阅" }
-                        ),
-                      ])
-                    )
-                  ),
+                  filteredAvailableRegions.value.length
+                    ? h(
+                        "div",
+                        { class: "max-h-64 divide-y divide-white/[0.06] overflow-y-auto rounded-lg bg-white/[0.03]" },
+                        filteredAvailableRegions.value.map((r) => {
+                          const zh = regionZhName(r.regionName);
+                          const code = `${r.regionName}${r.regionKey ? ` (${r.regionKey})` : ""}`;
+                          return h("div", { key: r.regionName, class: "flex items-center justify-between gap-3 px-3 py-2" }, [
+                            h("div", { class: "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5" }, [
+                              zh ? h("span", { class: "font-medium text-slate-100" }, zh) : null,
+                              h("span", { class: "font-mono text-[11px] text-slate-400" }, code),
+                            ]),
+                            h(
+                              UiButton,
+                              {
+                                size: "sm",
+                                variant: "secondary",
+                                "aria-label": `订阅区域 ${zh ? `${zh} ${r.regionName}` : r.regionName}`,
+                                onClick: () => pickSubscribeTarget(r.regionName),
+                              },
+                              { default: () => "订阅" }
+                            ),
+                          ]);
+                        })
+                      )
+                    : h("div", { class: "rounded-lg bg-white/[0.03] px-3 py-6 text-center text-xs text-slate-500" }, "没有匹配的未订阅区域"),
                 ]),
               ]),
           }

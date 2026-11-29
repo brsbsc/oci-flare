@@ -680,6 +680,33 @@ export function registerNetworkExt(app, deps) {
           .sort((a, b) => a.regionName.localeCompare(b.regionName));
         const homeRegion = subscribed.find((r) => r.isHomeRegion)?.regionName || row.region;
         const readyRegions = subscribed.filter((r) => r.status === "READY").map((r) => r.regionName);
+
+        // 增量自愈：若 OCI 已返回新增订阅区域但 D1 oci_cfg.regions 尚未包含（如被早期缓存覆盖或在控制台订阅），只增不减补齐
+        let cachedRegions = [];
+        try {
+          const parsed = JSON.parse(row.regions || "[]");
+          if (Array.isArray(parsed)) cachedRegions = parsed.filter(Boolean);
+        } catch {}
+        const cachedSet = new Set(cachedRegions);
+        const activeNames = subscribed.map((r) => r.regionName).filter(Boolean);
+        const missing = activeNames.filter((n) => !cachedSet.has(n));
+        if (missing.length > 0) {
+          const merged = [...cachedRegions];
+          if (row.region && !cachedSet.has(row.region)) {
+            merged.unshift(row.region);
+            cachedSet.add(row.region);
+          }
+          for (const n of missing) {
+            if (!cachedSet.has(n)) {
+              merged.push(n);
+              cachedSet.add(n);
+            }
+          }
+          await c.env.DB.prepare("UPDATE oci_cfg SET regions = ?, updated_at = ? WHERE id = ?")
+            .bind(JSON.stringify(merged), nowIso(), row.id)
+            .run();
+        }
+
         return {
           subscribed,
           available,
@@ -755,7 +782,40 @@ export function registerNetworkExt(app, deps) {
   // 5) 跨区 NLB 组网 5+4 幂等状态机、D1 引用保护与 Cloudflare DNS 联动
   // -------------------------------------------------------------------------
   const RELAY_LOCK_MS = 25000;
+  const MAX_STEP_TRANSIENT_RETRIES = 8;
   const TEARDOWN_PHASES = new Set(["nlb_del", "routes_sec_clean", "rpc_drg_del", "a_net_del", "deleted"]);
+
+  function isRetryableStepError(err, state) {
+    const status = Number(err?.statusCode ?? err?.status ?? 0) || 0;
+    const msg = String(err?.serviceError?.message ?? err?.message ?? err ?? "").toLowerCase();
+    const code = String(err?.serviceError?.code ?? err?.code ?? "").toLowerCase();
+    const text = `${code} ${msg}`;
+    if (
+      status === 429 ||
+      status === 408 ||
+      status >= 500 ||
+      text.includes("toomanyrequests") ||
+      text.includes("too many requests") ||
+      text.includes("timeout") ||
+      text.includes("timed out") ||
+      text.includes("fetch failed") ||
+      text.includes("econnreset") ||
+      text.includes("service unavailable") ||
+      text.includes("internalerror")
+    ) {
+      return true;
+    }
+    if (text.includes("calling the auth service")) {
+      return true;
+    }
+    if (
+      state?.b?.vcnId &&
+      (status === 401 || text.includes("notauthenticated") || text.includes("complete authentication"))
+    ) {
+      return true;
+    }
+    return false;
+  }
 
   function parseState(raw) {
     if (!raw) return {};
@@ -1744,6 +1804,8 @@ export function registerNetworkExt(app, deps) {
     }
 
     const state = parseState(relayRow.state_json);
+    const prevTransientRetries = Number(state.transientRetries || 0);
+    state.transientRetries = 0;
     try {
       const result = await runTraced(traceFor(c, cfgRow.id), async () => {
         if (relayRow.status === "tearing_down") {
@@ -1754,12 +1816,30 @@ export function registerNetworkExt(app, deps) {
       return c.json(result);
     } catch (e) {
       const msg = errorMessage(e);
+      if (isRetryableStepError(e, state) && prevTransientRetries < MAX_STEP_TRANSIENT_RETRIES) {
+        const nextRetry = prevTransientRetries + 1;
+        const waitMs = Math.min(8000, 3000 + nextRetry * 1000);
+        state.transientRetries = nextRetry;
+        state.lastMessage = `检测到新订阅区域 IAM 鉴权同步或云端瞬时抖动，正在自动退避重试（${nextRetry}/${MAX_STEP_TRANSIENT_RETRIES}）…`;
+        const retryingRow = await saveRelay(c.env, relayRow, {
+          state,
+          lastError: null,
+        }, lockUntil);
+        return c.json({ item: publicRelay(retryingRow), done: false, waitMs });
+      }
+      const lower = msg.toLowerCase();
+      const isNewRegionAuthLag =
+        Boolean(state?.b?.vcnId) &&
+        (lower.includes("401") || lower.includes("notauthenticated") || lower.includes("complete authentication"));
+      const hint = isNewRegionAuthLag
+        ? "（提示：新订阅区域的 IAM 密钥跨服务同步通常需 5–15 分钟完全生效，稍等 1–2 分钟后点击「断点重试」即可从当前进度继续，无需拆除重建）"
+        : "";
       state.failedPhase = relayRow.phase;
-      state.lastMessage = `阶段 ${relayRow.phase} 执行失败：${msg}`;
+      state.lastMessage = `阶段 ${relayRow.phase} 执行失败：${msg}${hint}`;
       const failedRow = await saveRelay(c.env, relayRow, {
         status: "failed",
         state,
-        lastError: msg,
+        lastError: `${msg}${hint}`,
       }, lockUntil);
       return c.json({ item: publicRelay(failedRow), done: true, waitMs: 0, error: msg });
     } finally {
@@ -1785,6 +1865,7 @@ export function registerNetworkExt(app, deps) {
     const resumePhase = state.failedPhase || relayRow.phase || "prep_net";
     const resumeStatus = TEARDOWN_PHASES.has(resumePhase) ? "tearing_down" : "provisioning";
     state.failedPhase = null;
+    state.transientRetries = 0;
     state.rpcConnectStartedAt = null;
     state.lastMessage = `正在从阶段 ${resumePhase} 断点续跑…`;
     const updated = await saveRelay(c.env, relayRow, {

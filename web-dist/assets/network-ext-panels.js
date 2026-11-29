@@ -20,7 +20,7 @@ import { T as TrashIcon } from "./trash-BLQVX5s-.js";
 import { P as PlusIcon } from "./plus-D1N7ivcz.js";
 import { C as CopyIcon } from "./copy-Bv3ljlPt.js";
 import { N as NetworkIcon } from "./network-4yMLitIJ.js";
-import { networkApi, ID_INPUT_ATTRS, copyText } from "./network-api.js";
+import { networkApi, ID_INPUT_ATTRS, copyText, formatRegionText } from "./network-api.js";
 
 const RouteIcon = createIcon({
   name: "route",
@@ -681,7 +681,7 @@ export const DrgRpcPanel = defineComponent({
                         h("span", { class: "text-sm text-slate-200" }, r.name || r.id),
                         h(UiBadge, { tone: stateTone(r.peeringStatus) }, { default: () => r.peeringStatus }),
                         r.peerRegionName
-                          ? h(UiBadge, { tone: "sky" }, { default: () => `对端：${r.peerRegionName}` })
+                          ? h(UiBadge, { tone: "sky" }, { default: () => `对端：${formatRegionText(r.peerRegionName)}` })
                           : null,
                       ]),
                       h("div", { class: "mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500" }, [
@@ -755,7 +755,7 @@ export const DrgRpcPanel = defineComponent({
                       },
                       (props.regions || [])
                         .filter((r) => r !== props.region)
-                        .map((r) => h("option", { key: r, value: r }, r))
+                        .map((r) => h("option", { key: r, value: r }, formatRegionText(r)))
                     ),
                 }),
                 h(UiField, { label: "对端 RPC OCID", required: "", hint: "必须是 ocid1.remotepeeringconnection...（切勿粘贴 DRG OCID）" }, {

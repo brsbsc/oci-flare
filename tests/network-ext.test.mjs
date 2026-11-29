@@ -611,7 +611,13 @@ test("Generic network APIs: route tables filter SGW targets, DRG/RPC validates p
   const catData = await catRes.json();
   assert.equal(catData.homeRegion, "us-sanjose-1");
   assert.equal(catData.subscribed.find((r) => r.regionName === "ap-osaka-1").status, "IN_PROGRESS");
-  // GET /region-catalog must stay pure read-only and NOT overwrite oci_cfg.regions
+  // GET /region-catalog must NOT overwrite oci_cfg.regions when nothing is missing
+  assert.deepEqual(JSON.parse(cfgRow.regions), ["us-sanjose-1", "ap-osaka-1"]);
+
+  // Self-heal: if D1 oci_cfg.regions lost an active subscribed region (e.g. overwritten during OCI lag), GET /region-catalog restores it additively
+  cfgRow.regions = JSON.stringify(["us-sanjose-1"]);
+  const healRes = await app.request("/api/cfgs/cfg_test1/region-catalog", {}, env);
+  assert.equal(healRes.status, 200);
   assert.deepEqual(JSON.parse(cfgRow.regions), ["us-sanjose-1", "ap-osaka-1"]);
 
   const badSub = await app.request("/api/cfgs/cfg_test1/region-subscriptions?region=ap-osaka-1", {
@@ -1347,13 +1353,37 @@ test("Review regressions: prep_net partial failure, rpc NEW guard, lock 409, sha
   state.asyncSubnetDelete = true;
   let failDnsDeleteOnce = true;
 
+  let transientAuthFlakeCount = 0;
+  const wrappedClientsFor = async (envArg, rowArg, regArg, compArg) => {
+    const base = await clientsFor(envArg, rowArg, regArg, compArg);
+    if (regArg === "ap-chuncheon-1" && transientAuthFlakeCount > 0) {
+      const origCreateDrgAtt = base.vnet.createDrgAttachment.bind(base.vnet);
+      return {
+        ...base,
+        vnet: {
+          ...base.vnet,
+          async createDrgAttachment(req) {
+            if (transientAuthFlakeCount > 0) {
+              transientAuthFlakeCount--;
+              const err = new Error("401 (401, NotAuthenticated, false) Error happened calling the auth service service (opc-request-id: TEST)");
+              err.statusCode = 401;
+              throw err;
+            }
+            return origCreateDrgAtt(req);
+          },
+        },
+      };
+    }
+    return base;
+  };
+
   const app = createTestApp();
   let seq = 0;
   registerNetworkExt(app, {
     common: mockCommon,
     core: { models: { RouteRule: { DestinationType: { CidrBlock: "CIDR_BLOCK" } }, IngressSecurityRule: { SourceType: { CidrBlock: "CIDR_BLOCK" } }, EgressSecurityRule: { DestinationType: { CidrBlock: "CIDR_BLOCK" } } } },
     getCfg: async (_env, id) => db.cfgs.get(id) ?? null,
-    clientsFor,
+    clientsFor: wrappedClientsFor,
     resolveScope: (c, row, body) => ({
       region: (c.req.query("region") || body?.region || row.region || "").trim(),
       compartment: (c.req.query("compartment") || body?.compartment || "").trim() || undefined,
@@ -1426,10 +1456,13 @@ test("Review regressions: prep_net partial failure, rpc NEW guard, lock 409, sha
   rawR1.locked_until = null;
   assert.equal((await app.request(`/api/cfgs/cfg_reg1/relays/${r1Id}/dns`, { method: "POST", body: { record: "a.example.com" } }, env)).status, 400);
 
-  // Resume Relay #1 -> completes using SAME VCN (createVcnCalls still 1) & connects RPC strictly once despite NEW lag
+  // Resume Relay #1 (with 2 transient OCI 401 auth-service blips on A-region DRG attach) -> auto-retries without failing, reuses SAME VCN & connects RPC once
+  transientAuthFlakeCount = 2;
   assert.equal((await app.request(`/api/cfgs/cfg_reg1/relays/${r1Id}/retry`, { method: "POST" }, env)).status, 200);
-  const r1Active = await stepToEnd(r1Id, 20);
-  assert.equal(r1Active.status, "active", `unexpected status: ${r1Active.lastError}`);
+  const r1Active = await stepToEnd(r1Id, 25);
+  assert.equal(r1Active.status, "active", `unexpected status after transient 401 blips: ${r1Active.lastError}`);
+  assert.equal(transientAuthFlakeCount, 0, "transient 401 blips must have been encountered and auto-retried");
+  assert.equal(r1Active.state.transientRetries, 0, "transientRetries counter must reset to 0 upon step success");
   assert.equal(state.createVcnCalls, 1, "retry must NOT create a duplicate A-region VCN");
   assert.equal(state.connectRpcCalls, 1, "rpc_peer must NOT call connectRemotePeeringConnections twice when NEW lags");
   assert.equal(r1Active.state.b.drgOwned, true);
@@ -1544,10 +1577,12 @@ test("Frontend 4-tab network suite, 401 auth handling, a11y/CSS tokens, and READ
 });
 
 test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpanel across all 4 sub-tabs and scope switches", async () => {
+  let docRef = null;
   class MiniNode {
     constructor(nodeType, name = "") {
       this.nodeType = nodeType;
       this.tagName = name.toUpperCase();
+      this.ownerDocument = docRef;
       this.nodeValue = "";
       this.parentNode = null;
       this.childNodes = [];
@@ -1658,6 +1693,7 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     }
     setAttribute(k, v) {
       this.attrs[k] = String(v);
+      if (k === "value") this.value = String(v);
     }
     getAttribute(k) {
       return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
@@ -1691,12 +1727,19 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     }
     focus() {}
     scrollIntoView() {}
+    getBoundingClientRect() {
+      return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 };
+    }
+    cloneNode() {
+      return new MiniNode(this.nodeType, this.tagName);
+    }
     matches(sel) {
       if (this.nodeType !== 1) return false;
       if (sel.startsWith("#")) return this.id === sel.slice(1);
-      const attrMatch = sel.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
-      if (attrMatch) {
-        const [, k, val] = attrMatch;
+      const tagAttrMatch = sel.match(/^([a-zA-Z0-9_-]+)?\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+      if (tagAttrMatch) {
+        const [, tag, k, val] = tagAttrMatch;
+        if (tag && this.tagName !== tag.toUpperCase()) return false;
         return val === undefined ? this.hasAttribute(k) : this.getAttribute(k) === val;
       }
       return this.tagName === sel.toUpperCase();
@@ -1785,6 +1828,8 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     addEventListener() {},
     removeEventListener() {},
   };
+  docRef = doc;
+  for (const n of [docEl, headEl, bodyEl, appEl]) n.ownerDocument = doc;
 
   const win = {
     document: doc,
@@ -1886,21 +1931,44 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     }
     if (u.pathname === "/api/cfgs/cfg_test/relays") {
       return jsonRes({
-        items: [{
-          id: "rel_1",
-          name: "kr-to-lon",
-          status: "active",
-          phase: "done",
-          regionA: "ap-chuncheon-1",
-          regionB: "uk-london-1",
-          instanceBId: "ocid1.instance.1",
-          instanceBName: "lon-vm",
-          nlbPublicIpv4: "158.180.1.2",
-          nlbPublicIpv6: "",
-          config: { protocol: "TCP_AND_UDP", listenPort: 0, enableIpv6: false },
-          state: { a: { vcnCidr: "10.200.0.0/16" }, b: { privateIpv4: "10.0.0.8" } },
-          lastMessage: "就绪",
-        }],
+        items: [
+          {
+            id: "rel_1",
+            name: "kr-to-lon",
+            status: "active",
+            phase: "done",
+            regionA: "ap-chuncheon-1",
+            regionB: "uk-london-1",
+            instanceBId: "ocid1.instance.1",
+            instanceBName: "lon-vm",
+            nlbPublicIpv4: "158.180.1.2",
+            nlbPublicIpv6: "",
+            config: { protocol: "TCP_AND_UDP", listenPort: 0, enableIpv6: false },
+            state: { a: { vcnCidr: "10.200.0.0/16" }, b: { privateIpv4: "10.0.0.8" } },
+            lastMessage: "就绪",
+          },
+          {
+            id: "rel_del",
+            name: "old-relay",
+            status: "deleted",
+            phase: "deleted",
+            regionA: "ap-chuncheon-1",
+            regionB: "uk-london-1",
+            instanceBId: "ocid1.instance.1",
+            instanceBName: "lon-vm",
+            nlbPublicIpv4: "",
+            nlbPublicIpv6: "",
+            config: { protocol: "TCP_AND_UDP", listenPort: 0, enableIpv6: false },
+            state: { a: {}, b: { privateIpv4: "10.0.0.8" } },
+            lastMessage: "跨区中转链路与向导新建资源已安全拆除完毕",
+          },
+        ],
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/region-subscriptions") {
+      return jsonRes({
+        item: { regionName: "ap-osaka-1", regionKey: "KIX", status: "IN_PROGRESS", isHomeRegion: false },
+        homeRegion: "uk-london-1",
       });
     }
     if (u.pathname === "/api/cfgs/cfg_test/region-catalog") {
@@ -1912,7 +1980,11 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
           { regionName: "uk-london-1", status: "READY", isHomeRegion: true },
           { regionName: "ap-chuncheon-1", status: "READY", isHomeRegion: false },
         ],
-        available: [],
+        available: [
+          { regionName: "af-casablanca-1", regionKey: "LEJ" },
+          { regionName: "ap-osaka-1", regionKey: "KIX" },
+          { regionName: "us-sanjose-1", regionKey: "SJC" },
+        ],
       });
     }
     if (u.pathname === "/api/cfgs/cfg_test/security-lists/ocid1.seclist.1") {
@@ -1966,6 +2038,13 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     }
   };
 
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const handle = origSetTimeout(fn, ms, ...args);
+    if (Number(ms) >= 3000) handle?.unref?.();
+    return handle;
+  };
+
   try {
     await import("../web-dist/assets/index-DwZEqr4A.js");
     await flush(12);
@@ -2011,12 +2090,82 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     assert.ok(apiCalls.some((u) => u.startsWith("/api/cfgs/cfg_test/relays")), "clicking Relay tab must fetch /relays");
     assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /费用与延迟提示/);
     assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /kr-to-lon/);
+    // Deleted relay must render TEARDOWN_STEPS (清理A区专网), NOT PROVISION_STEPS (创建入口NLB)
+    const delSteps = docEl.querySelector('ol[aria-label="old-relay 执行进度"]');
+    assert.ok(delSteps, "deleted relay step bar must exist");
+    assert.match(delSteps.textContent, /清理A区专网/);
+    assert.doesNotMatch(delSteps.textContent, /创建入口NLB/);
+
+    // Wizard: switching regionA from uk-london-1 to ap-chuncheon-1 must auto-swap regionB and update untouched relay name to chuncheon-to-london
+    const newRelayBtn = docEl.querySelectorAll("button").find((b) => b.textContent.includes("新建跨区中转"));
+    newRelayBtn.click();
+    await flush(6);
+    const wizardDialog = bodyEl.querySelector('div[aria-label="新建同账号跨区 NLB 中转"]');
+    assert.ok(wizardDialog, "wizard dialog must open");
+    const wizSelects = wizardDialog.querySelectorAll("select");
+    const nameField = wizardDialog.querySelector('input[placeholder="chuncheon-to-sanjose"]');
+    assert.equal(nameField.value, "london-to-chuncheon");
+    wizSelects[0].value = "ap-chuncheon-1";
+    wizSelects[0].dispatchEvent({ type: "change" });
+    await flush(4);
+    assert.equal(wizSelects[1].value, "uk-london-1", "regionB must auto-swap when regionA picks previous regionB");
+    assert.equal(nameField.value, "chuncheon-to-london", "untouched relay name must auto-update when regionA/regionB change");
+    wizardDialog.querySelector('button[aria-label="关闭"]').click();
+    await flush(2);
     docEl.querySelector('[aria-label="绑定 CF DNS kr-to-lon"]').click();
     await flush(4);
     assert.match(bodyEl.textContent, /完整域名记录/);
     docEl.querySelector('[aria-label="一键拆除 kr-to-lon"]').click();
     await flush(4);
     assert.match(bodyEl.textContent, /将被逆序清理的本链路独享资源/);
+
+    // Open Region Subscription dialog -> shows Chinese region annotations, semantic <search>, and supports Chinese filtering
+    const regMgrBtn = docEl.querySelectorAll("button").find((b) => b.textContent.includes("管理/订阅区域"));
+    assert.ok(regMgrBtn, "region manager button must exist");
+    regMgrBtn.click();
+    await flush(6);
+    assert.match(bodyEl.textContent, /英国 · 伦敦/);
+    assert.match(bodyEl.textContent, /主区域/);
+    assert.match(bodyEl.textContent, /已就绪/);
+    assert.match(bodyEl.textContent, /摩洛哥 · 卡萨布兰卡/);
+    assert.match(bodyEl.textContent, /日本 · 大阪/);
+    assert.match(bodyEl.textContent, /美国西部 · 圣何塞/);
+    const searchWrap = bodyEl.querySelector("search");
+    assert.ok(searchWrap, "region filter must be wrapped in semantic <search> element");
+    const regInput = searchWrap.querySelector('input[type="search"]') || searchWrap.querySelector("input");
+    assert.ok(regInput, "region search input must exist");
+    regInput.value = "大阪";
+    regInput.dispatchEvent({ type: "input" });
+    await flush(4);
+    assert.match(bodyEl.textContent, /ap-osaka-1/);
+    assert.doesNotMatch(bodyEl.textContent, /af-casablanca-1/);
+
+    // Subscribe ap-osaka-1 while GET /region-catalog lags behind OCI eventual consistency:
+    // UI must optimistically show ap-osaka-1 as 开通中 and MUST NOT immediately call ?refresh=1 to clobber D1
+    const subOsakaBtn = bodyEl.querySelector('[aria-label="订阅区域 日本 · 大阪 ap-osaka-1"]');
+    assert.ok(subOsakaBtn, "subscribe button for ap-osaka-1 must exist");
+    subOsakaBtn.click();
+    await flush(4);
+    const confirmInput = bodyEl.querySelector('input[name="confirmRegion"]');
+    assert.ok(confirmInput, "confirmRegion input must appear after clicking subscribe");
+    confirmInput.value = "ap-osaka-1";
+    confirmInput.dispatchEvent({ type: "input" });
+    await flush(2);
+    const confirmForm = bodyEl.querySelector("form.danger-confirm-box") || bodyEl.querySelectorAll("form").find((f) => f.textContent.includes("永久订阅"));
+    assert.ok(confirmForm, "danger confirm form must exist");
+    confirmForm.dispatchEvent({ type: "submit" });
+    await flush(8);
+    assert.ok(apiCalls.includes("/api/cfgs/cfg_test/region-subscriptions"), "must POST /region-subscriptions");
+    assert.equal(apiCalls.includes("/api/cfgs/cfg_test/regions?refresh=1"), false, "must NOT immediately call ?refresh=1 while OCI subscription list lags");
+    assert.match(bodyEl.textContent, /开通中 \(IN_PROGRESS\)/, "must optimistically display IN_PROGRESS subscription even when region-catalog lags");
+    regInput.value = "";
+    regInput.dispatchEvent({ type: "input" });
+    await flush(2);
+    assert.equal(bodyEl.querySelector('[aria-label="订阅区域 日本 · 大阪 ap-osaka-1"]'), null, "subscribed region must be removed from available list");
+
+    // Close open dialogs cleanly before tearing down DOM globals so catalog poll timer is cancelled
+    for (const closeBtn of bodyEl.querySelectorAll('button[aria-label="关闭"]')) closeBtn.click();
+    await flush(2);
 
     // 5) Change region while on Relay tab, then return to Base tab -> Base tab must reload new region's VCN
     const regionSelect = docEl.querySelector('[title="区域（Region）"]');
@@ -2028,7 +2177,8 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     await flush(8);
     assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /vcn-ap-chuncheon-1/);
   } finally {
-    for (const k of globalKeys) {
+    globalThis.setTimeout = origSetTimeout;
+    for (const k of ["fetch", "localStorage", "location", "history"]) {
       if (savedGlobals[k]) Object.defineProperty(globalThis, k, savedGlobals[k]);
       else delete globalThis[k];
     }
