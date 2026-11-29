@@ -90,7 +90,7 @@ test("all JavaScript assets in web-dist/assets and Worker/deploy scripts pass no
   }
   assert.ok(files.length >= 30);
 
-  for (const workerFile of ["dist/index.js", "dist/tg-bot.js", "scripts/cf-deploy.mjs"]) {
+  for (const workerFile of ["dist/index.js", "dist/oci-nlb.js", "dist/network-ext.js", "dist/tg-bot.js", "scripts/cf-deploy.mjs"]) {
     execFileSync(process.execPath, ["--check", workerFile], { stdio: "pipe" });
   }
 });

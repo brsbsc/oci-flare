@@ -1,4 +1,5 @@
 import { registerTgBot } from "./tg-bot.js";
+import { registerNetworkExt } from "./network-ext.js";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -201847,7 +201848,15 @@ async function ensureSchema(env) {
     `CREATE INDEX IF NOT EXISTS idx_task_due ON task (status, next_run_at)`,
     `CREATE INDEX IF NOT EXISTS idx_task_cfg ON task (cfg_id, created_at DESC)`,
     `CREATE TABLE IF NOT EXISTS sys_cfg (
-      key TEXT PRIMARY KEY, value TEXT, updated_at TEXT NOT NULL)`
+      key TEXT PRIMARY KEY, value TEXT, updated_at TEXT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS nlb_relay (
+      id TEXT PRIMARY KEY, cfg_id TEXT NOT NULL, name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'provisioning', phase TEXT NOT NULL DEFAULT 'prep_net',
+      region_a TEXT NOT NULL, region_b TEXT NOT NULL, instance_b_id TEXT NOT NULL,
+      nlb_public_ipv4 TEXT, nlb_public_ipv6 TEXT, state_json TEXT NOT NULL DEFAULT '{}',
+      last_error TEXT, locked_until INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      FOREIGN KEY (cfg_id) REFERENCES oci_cfg (id) ON DELETE CASCADE)`,
+    `CREATE INDEX IF NOT EXISTS idx_nlb_relay_cfg ON nlb_relay (cfg_id, created_at DESC)`
   ];
   schemaDb = db;
   const p = (async () => {
@@ -204447,6 +204456,7 @@ app.delete("/api/cfgs/:id", async (c) => {
   const id = c.req.param("id");
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM task WHERE cfg_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM nlb_relay WHERE cfg_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM oci_cfg WHERE id = ?").bind(id)
   ]);
   return c.json({ ok: true });
@@ -205773,6 +205783,27 @@ registerTgBot(app, {
   authSecret,
   authVersion,
   issueToken
+});
+registerNetworkExt(app, {
+  common,
+  core,
+  getCfg,
+  clientsFor,
+  resolveScope,
+  badRequest,
+  errorMessage,
+  traceFor,
+  runTraced,
+  listAll,
+  firstSubnetIpv6Cidr,
+  nowIso,
+  randomId,
+  sysGet,
+  resolveZoneId,
+  listDnsRecords,
+  createDnsRecord,
+  updateDnsRecord,
+  deleteDnsRecord
 });
 app.notFound((c) => Response.json({ error: "\u63A5\u53E3\u4E0D\u5B58\u5728" }, { status: 404 }));
 app.onError((err, c) => {

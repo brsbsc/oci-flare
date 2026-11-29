@@ -412,6 +412,9 @@ function createMemoryD1(opts = {}) {
           }
           return { meta: { changes } };
         }
+        if (sql === "DELETE FROM nlb_relay WHERE cfg_id = ?") {
+          return { meta: { changes: 0 } };
+        }
         if (sql === "DELETE FROM oci_cfg WHERE id = ?") {
           const deleted = ociCfg.delete(args[0]);
           return { meta: { changes: deleted ? 1 : 0 } };

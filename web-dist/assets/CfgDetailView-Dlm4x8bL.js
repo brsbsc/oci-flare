@@ -19,7 +19,7 @@ const ye=defineComponent({
       {name:"cfgTenant",label:"租户管理"},
       {name:"cfgInstances",label:"实例详情"},
       {name:"cfgBootVolumes",label:"引导卷"},
-      {name:"cfgNetwork",label:"虚拟云网络"},
+      {name:"cfgNetwork",label:"网络与组网"},
       {name:"cfgTraffic",label:"流量统计"},
       {name:"cfgLimits",label:"配额查询"},
       {name:"cfgCost",label:"成本分析"}

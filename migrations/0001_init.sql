@@ -76,3 +76,24 @@ CREATE TABLE IF NOT EXISTS sys_cfg (
   value      TEXT,
   updated_at TEXT NOT NULL
 );
+
+-- ---------------------------------------------------------------- 跨区 NLB 组网编排（状态机与资源所有权账本）
+CREATE TABLE IF NOT EXISTS nlb_relay (
+  id                  TEXT PRIMARY KEY,
+  cfg_id              TEXT NOT NULL,
+  name                TEXT NOT NULL,
+  status              TEXT NOT NULL DEFAULT 'provisioning',
+  phase               TEXT NOT NULL DEFAULT 'prep_net',
+  region_a            TEXT NOT NULL,
+  region_b            TEXT NOT NULL,
+  instance_b_id       TEXT NOT NULL,
+  nlb_public_ipv4     TEXT,
+  nlb_public_ipv6     TEXT,
+  state_json          TEXT NOT NULL DEFAULT '{}',
+  last_error          TEXT,
+  locked_until        INTEGER,
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL,
+  FOREIGN KEY (cfg_id) REFERENCES oci_cfg (id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_nlb_relay_cfg ON nlb_relay (cfg_id, created_at DESC);

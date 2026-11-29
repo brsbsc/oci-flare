@@ -26,7 +26,7 @@
 | 模块 | 核心能力 |
 | :--- | :--- |
 | **☁️ 多租户集中纳管** | 智能解析 OCI 配置文件与 PEM 私钥，支持一键测活、多区域与区间切换、免费/付费套餐识别、服务配额查询及租户 IAM 概览。 |
-| **🖥️ 实例与网络运维** | 实例开关机、重启、重装系统、在线改配、引导卷扩容与 VPU 调整、VCN 安全规则管理；内置 **noVNC 串口控制台**（支持一键重启进 BIOS 与移动端虚拟键盘）。 |
+| **🖥️ 实例与网络运维** | 实例开关机、重启、重装系统、在线改配、引导卷扩容与 VPU 调整；支持 VCN/子网/安全列表/路由表、DRG & 跨区 RPC 对等、免费 NLB 管理与**同账号跨区域 NLB 一键中转组网**（含本地延迟测速与安全拆除）；内置 **noVNC 串口控制台**（支持一键重启进 BIOS 与移动端虚拟键盘）。 |
 | **🚀 自动抢机与换 IP** | 基于 Workers Cron 定时执行免费/指定规格抢机，支持公网 IP 自动轮换（可按目标 CIDR 筛选，换 IP 后自动同步更新 **Cloudflare DNS** 记录），配套 WebSocket 实时日志流。 |
 | **📊 流量与成本洞察** | 内置 VNIC 出入站流量趋势图与 OCI Usage 账单费用统计（ECharts），直观掌握各租户资源消耗。 |
 | **🤖 Telegram 双向交互** | 无需额外部署中转服务，通过同一 Worker 处理 Webhook，在手机端即可查总览、账号测活、启停实例、换 IP 与管理任务。 |
@@ -236,11 +236,12 @@ openssl rsa -pubout -in oci_api_key.pem -out oci_api_key_public.pem
 Allow group <你的组名> to manage instance-family in tenancy
 Allow group <你的组名> to manage volume-family in tenancy
 Allow group <你的组名> to manage virtual-network-family in tenancy
+Allow group <你的组名> to manage network-load-balancers in tenancy
 Allow group <你的组名> to read identities in tenancy
 Allow group <你的组名> to inspect limits in tenancy
 ```
 
-> 如需使用「持续换公网 IP」功能，请额外追加一条：`Allow group <你的组名> to manage vnic-attachment-family in tenancy`。
+> 如需使用「持续换公网 IP」功能，请额外追加一条：`Allow group <你的组名> to manage vnic-attachment-family in tenancy`；如需通过面板执行「订阅新区域」，需租户管理员（`manage tenancies`）权限。
 
 ### Cloudflare DNS API Token（可选）
 
@@ -301,6 +302,8 @@ Allow group <你的组名> to inspect limits in tenancy
 ```text
 ├── dist/
 │   ├── index.js           # Worker 后端核心（Hono API、OCI SDK、LogHub & VncTunnel Durable Objects）
+│   ├── oci-nlb.js         # 零依赖轻量 OCI Network Load Balancer REST 客户端与 CIDR 校验工具
+│   ├── network-ext.js     # 通用路由表 / DRG & RPC / NLB / 区域订阅与跨区 NLB 组网状态机
 │   └── tg-bot.js          # Telegram Webhook 鉴权、会话编排与内联键盘模块
 ├── web-dist/              # 前端静态资源（Vue 3、6 套多主题 Token 系统、ECharts、noVNC）
 ├── scripts/
