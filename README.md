@@ -15,7 +15,7 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/brsbsc/oci-flare)
 
-[功能亮点](#功能亮点) · [快速部署](#快速部署) · [必做安全配置](#必做安全配置) · [Telegram 机器人](#telegram-机器人双向交互) · [权限与进阶配置](#权限与进阶配置) · [常见问题](#常见问题)
+[功能亮点](#功能亮点) · [快速部署](#快速部署) · [必做安全配置](#必做安全配置) · [获取 OCI API Key](#获取-oci-api-key) · [Telegram 机器人](#telegram-机器人双向交互) · [权限与进阶配置](#权限与进阶配置) · [常见问题](#常见问题)
 
 </div>
 
@@ -44,7 +44,7 @@
 
 1. 点击上方按钮，按向导授权 GitHub 与 Cloudflare 账号。
 2. 确认 Worker 名称（默认 `oci-flare`），向导会自动 Fork 仓库、创建并绑定 D1 数据库。
-3. 部署完成后，按下方 [必做安全配置](#必做安全配置) 添加机密变量即可登录使用。
+3. 部署完成后，按下方 [必做安全配置](#必做安全配置) 添加机密变量，再按 [获取 OCI API Key](#获取-oci-api-key) 导入甲骨文云账号即可使用。
 
 ---
 
@@ -103,8 +103,98 @@ wrangler deploy
 | `AUTH_PASSWORD` | 推荐 | Web 面板登录密码。修改后所有历史登录态立即失效；若未设置，首次访问会在 Worker 实时日志输出随机初始密码。 |
 | `AUTH_SECRET` | 推荐 | 独立随机长字符串，专门用于签名登录会话令牌。 |
 
+`KEY_SECRET` 与 `AUTH_SECRET` 均由你自己随机生成（**不是**从甲骨文云或 Cloudflare 后台获取的密钥，建议两者使用不同的随机字符串）。可在任意终端快速生成 64 位随机十六进制密钥：
+
+```bash
+# Linux / macOS / Git Bash
+openssl rand -hex 32
+
+# 跨平台（Node.js）
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
 > [!IMPORTANT]
 > `KEY_SECRET` 一旦投入使用**请勿随意更改**，否则已有 D1 数据库中加密保存的私钥与凭证将无法解密。建议登录面板后在「系统设置」中一并开启 **TOTP 二次验证**。
+
+---
+
+## 获取 OCI API Key
+
+登录面板后，需要把甲骨文云（Oracle Cloud）的 API 签名密钥与配置信息导入 OCI Flare 才能管理实例与抢机。以下是需要准备的凭证项：
+
+| 字段 | 必填 | 示例 | 来源 |
+| :--- | :---: | :--- | :--- |
+| `Tenancy OCID`（`tenancy`） | **是** | `ocid1.tenancy.oc1..aaaa...` | 控制台「配置文件预览」 |
+| `User OCID`（`user`） | **是** | `ocid1.user.oc1..aaaa...` | 控制台「配置文件预览」 |
+| `Fingerprint`（`fingerprint`） | **是** | `aa:bb:cc:dd:...`（16 组十六进制） | 控制台「配置文件预览」 |
+| `区域`（`region`） | **是** | `ap-singapore-1`、`ap-tokyo-1` 等 | 控制台「配置文件预览」/ 右上角区域栏 |
+| `API 私钥（PEM）` | **是** | `-----BEGIN PRIVATE KEY----- ...` | 创建密钥时下载的 `.pem` 私钥文件 |
+| `Compartment OCID` | 否 | `ocid1.compartment.oc1..aaaa...` | 留空默认使用根区间（`= tenancy`） |
+| `私钥口令`（`passphrase`） | 否 | — | 控制台直接生成的无口令，留空即可 |
+
+### 第一步：打开 OCI 控制台 API 密钥页面
+
+1. 登录 [Oracle Cloud 控制台](https://cloud.oracle.com/)。
+2. 根据使用习惯二选一进入对应用户的密钥页：
+   - **方式 A（当前管理员账号，个人自用最快）**：点击右上角 **概要信息（Profile）头像** → 点击 **我的概要信息（My Profile）** 或 **用户设置（User settings）** → 切换到 **令牌和密钥（Tokens and keys）** 标签页（旧版界面在左下角 **资源 / Resources → API 密钥 / API Keys**）。
+   - **方式 B（独立 IAM 子账号，最小权限推荐）**：点击左上角导航菜单 → **身份和安全（Identity & Security）→ 域（Domains）→ Default**（或你使用的身份域）→ **用户（Users）**，新建或点进目标用户 → 打开 **API 密钥（API keys）**。创建后请务必按 [OCI 最小 IAM 权限策略](#oci-最小-iam-权限策略) 为其所属用户组授权。
+
+### 第二步：生成密钥对并下载 `.pem` 私钥
+
+1. 在 **API 密钥（API keys）** 区域点击 **添加 API 密钥（Add API key）**。
+2. 保持默认选项 **生成 API 密钥对（Generate API key pair）**。
+3. **务必先点击「下载私有密钥（Download private key）」**，将生成的 `.pem` 文件保存到本地安全位置（如 `oci_api_key.pem`）；公钥可按需下载。
+4. 确认本地已经保存好 `.pem` 私钥文件后，再点击右下角 **添加（Add）**。
+
+> [!CAUTION]
+> 私钥**仅在点击「添加」前提供这一次下载机会**。如果忘记下载就点了「添加」，无法再次导出私钥，只能删除该密钥重新生成。另外，每个 OCI 用户最多绑定 **3 把** API Key，满额时需先删除闲置密钥。
+
+### 第三步：复制「配置文件预览」
+
+点击「添加」后，控制台会自动弹出 **配置文件预览（Configuration File Preview）**，点击 **复制（Copy）** 保存类似下面的整段配置：
+
+```ini
+[DEFAULT]
+user=ocid1.user.oc1..aaaaaaaaxxxx
+fingerprint=aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99
+tenancy=ocid1.tenancy.oc1..aaaaaaaaxxxx
+region=ap-singapore-1
+key_file=<path to your private keyfile>
+```
+
+> [!TIP]
+> 如果不小心关掉了弹窗，无需重新生成：在 **API 密钥** 列表中点击对应密钥右侧的 **⋮ → 查看配置文件（View Configuration File）** 即可随时再次查看并复制。如果片段里缺少 `region`，可点击控制台右上角当前区域查看对应的区域标识符（如 `ap-tokyo-1`、`ap-seoul-1`、`us-ashburn-1`）。
+
+### 第四步：导入到 OCI Flare 面板
+
+1. 登录 OCI Flare，进入 **OCI 配置** 页面，点击右上角 **新增配置**。
+2. 将第三步复制的整段 `config` 文本直接粘贴到顶部虚线框 **「智能导入」** 中：面板会自动解析并填入 `Tenancy OCID`、`User OCID`、`Fingerprint`、`区域` 和默认配置名称。
+3. 由于浏览器无法读取本地 `key_file` 路径，点击下方 **「选择私钥 / config 文件」** 按钮直接上传第二步下载的 `.pem` 文件（也可以用记事本/编辑器打开 `.pem`，把从 `-----BEGIN PRIVATE KEY-----` 到 `-----END PRIVATE KEY-----` 的全部内容完整粘贴进 **API 私钥（PEM）** 输入框）。
+4. `私钥口令` 留空；`Compartment OCID` 留空即默认操作根区间（如需限定子区间，可在控制台 **身份和安全 → 区间（Compartments）** 复制对应 OCID）。
+5. 点击 **保存并校验**，显示「已连接」即完成接入，面板会自动同步该账号已订阅的全部区域。
+
+> [!NOTE]
+> 新创建的 API Key 在甲骨文云侧偶尔需要 **2–10 分钟**同步生效。如果立即校验报错 `NotAuthenticated` / `401`，请稍等几分钟重试，或先勾选 **跳过连通性校验** 保存配置，稍后点击 **测活** 即可。
+
+<details>
+<summary>进阶方式：本地使用 OpenSSL 生成密钥对并上传公钥</summary>
+
+如果你希望私钥完全在本地生成而不经由 OCI 控制台下载，可在终端执行：
+
+```bash
+# 1. 生成 2048 位 RSA 私钥（OCI Flare 存入 D1 时已做 AES-256-GCM 加密，推荐无口令以兼容全版本 OpenSSL）
+openssl genrsa -out oci_api_key.pem 2048
+chmod 600 oci_api_key.pem
+
+# 2. 导出对应的 PEM 公钥
+openssl rsa -pubout -in oci_api_key.pem -out oci_api_key_public.pem
+```
+
+随后在 OCI 控制台点击 **添加 API 密钥**，选择 **选择公钥文件（Choose public key file）** 或 **粘贴公钥（Paste a public key）** 上传 `oci_api_key_public.pem`，点击 **添加** 后同样复制「配置文件预览」，并在 OCI Flare 中上传或粘贴本地的 `oci_api_key.pem` 即可。
+
+*如需为私钥额外加密口令，OpenSSL 3.x 请附加 `-traditional` 参数（如 `openssl genrsa -aes128 -traditional -out oci_api_key.pem 2048`），导入 OCI Flare 时在「私钥口令」框填入该口令。*
+
+</details>
 
 ---
 
@@ -114,9 +204,10 @@ wrangler deploy
 
 ### 开启步骤
 
-1. 通过 `@BotFather` 创建机器人获取 `Bot Token`，并获取你个人的数字 `Chat ID`。
-2. 登录面板进入 **系统设置**，保存 `Telegram Bot Token` 与 `Telegram Chat ID`（可先点击「发送 TG 机器人测试消息」验证连通性）。
-3. 在「Telegram 通知」卡片点击 **开启 TG 交互**（需通过 HTTPS 域名访问面板）：系统会自动生成 64 位随机密钥、注册 `/api/tg/webhook` 并同步指令菜单；无需使用时点击 **关闭 TG 交互** 即可一键注销。
+1. **获取 `Bot Token`**：在 Telegram 搜索并私聊 `@BotFather`，发送 `/newbot`，按提示依次输入机器人显示名与以 `bot` 结尾的用户名，创建成功后复制形如 `123456789:AAH...` 的 Token。
+2. **获取 `Chat ID` 并激活对话**：搜索 `@userinfobot`（或 `@RawDataBot`）发送任意消息获取你自己的纯数字 `Id`；随后**先打开刚才创建的新机器人并发送一条 `/start`**（否则机器人无法主动给你发私聊消息）。
+3. 登录面板进入 **系统设置**，保存 `Telegram Bot Token` 与 `Telegram Chat ID`（可先点击「发送 TG 机器人测试消息」验证连通性）。
+4. 在「Telegram 通知」卡片点击 **开启 TG 交互**（需通过 HTTPS 域名访问面板）：系统会自动生成 64 位随机密钥、注册 `/api/tg/webhook` 并同步指令菜单；无需使用时点击 **关闭 TG 交互** 即可一键注销。
 
 ### 指令与操作一览
 
@@ -139,7 +230,7 @@ wrangler deploy
 
 ### OCI 最小 IAM 权限策略
 
-在甲骨文云控制台创建 IAM 用户并生成 API Key 后，建议为其所在用户组配置如下最小权限策略：
+若按上文 [获取 OCI API Key](#获取-oci-api-key) 方式 B 创建了独立 IAM 子账号，建议为其所在用户组配置如下最小权限策略：
 
 ```text
 Allow group <你的组名> to manage instance-family in tenancy
@@ -151,6 +242,15 @@ Allow group <你的组名> to inspect limits in tenancy
 
 > 如需使用「持续换公网 IP」功能，请额外追加一条：`Allow group <你的组名> to manage vnic-attachment-family in tenancy`。
 
+### Cloudflare DNS API Token（可选）
+
+用于面板内置的 **Cloudflare DNS 管理** 及「自动换 IP 后同步更新 DNS 记录」功能：
+
+1. 前往 [Cloudflare API Tokens](https://dash.cloudflare.com/profile/api-tokens)（Dashboard 右上角头像 → **My Profile → API Tokens**），点击 **Create Token（创建令牌）**。
+2. 选择内置模板 **Edit zone DNS（编辑区域 DNS）** 点击 **Use template**（若使用自定义令牌，需授予 **Zone → Zone → Read** 与 **Zone → DNS → Edit** 权限）。
+3. 在 **Zone Resources（区域资源）** 中选择 **Include → All zones（所有区域）**（或限定为指定域名）。
+4. 点击 **Continue to summary → Create Token**，立即复制生成的 Token（仅显示一次），在面板 **系统设置 → Cloudflare API Token** 中粘贴保存即可。
+
 ### Google 一键登录（可选）
 
 1. 前往 [Google Cloud Console](https://console.cloud.google.com/apis/credentials) 创建 **OAuth 2.0 客户端 ID**（应用类型选择 **Web 应用**）。
@@ -160,6 +260,17 @@ Allow group <你的组名> to inspect limits in tenancy
 ---
 
 ## 常见问题
+
+<details>
+<summary><b>导入 OCI API Key 时提示「校验失败（401 / NotAuthenticated）」或「私钥格式不正确」？</b></summary>
+
+请按顺序排查以下常见原因：
+- **新密钥尚未生效**：刚在 OCI 控制台创建的 API Key 有时需要 **2–10 分钟**才能完成全球同步，请稍等重试，或先勾选「跳过连通性校验」保存后再测活。
+- **误填了公钥或格式不完整**：必须填入下载的 **私钥（`.pem`）**，内容须完整保留 `-----BEGIN PRIVATE KEY-----`（或 `-----BEGIN RSA PRIVATE KEY-----`）及 `-----END ... PRIVATE KEY-----` 首尾行；误传公钥文件会直接报格式错误。
+- **指纹与私钥不匹配**：若曾在控制台删除旧密钥重新生成，请核对粘贴的 `fingerprint` 与当前 `.pem` 私钥属于同一条记录。
+- **IAM 子账号缺少权限**：使用非管理员子账号时，请先按 [OCI 最小 IAM 权限策略](#oci-最小-iam-权限策略) 为所属用户组配置策略。
+
+</details>
 
 <details>
 <summary><b>推送更新后配置列表变空，或提示 <code>Cannot read properties of undefined (reading 'prepare')</code>？</b></summary>
