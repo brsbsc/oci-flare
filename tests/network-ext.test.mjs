@@ -408,6 +408,14 @@ test("Generic network APIs: route tables filter SGW targets, DRG/RPC validates p
         }
         if (req.method === "POST" && req.uri.endsWith("/20200501/networkLoadBalancers")) {
           lastCreatedNlbBody = JSON.parse(req.body);
+          const lsErrors = Object.entries(lastCreatedNlbBody.listeners || {})
+            .filter(([k, v]) => !v?.name || v.name !== k)
+            .map(([k]) => `listeners[${k}].name must not be null`);
+          if (lsErrors.length) {
+            return new Response(JSON.stringify({ code: "InvalidParameter", message: lsErrors.join("; ") }), {
+              status: 400, headers: { "content-type": "application/json" },
+            });
+          }
           return new Response(JSON.stringify({ id: "ocid1.networkloadbalancer.oc1..nlb2", lifecycleState: "CREATING" }), {
             status: 200, headers: { "content-type": "application/json" },
           });
@@ -604,6 +612,8 @@ test("Generic network APIs: route tables filter SGW targets, DRG/RPC validates p
   assert.equal(lastCreatedNlbBody.backendSets["bs-v4"].isPreserveSource, false);
   assert.equal(lastCreatedNlbBody.backendSets["bs-v4"].isFailOpen, true);
   assert.equal(lastCreatedNlbBody.backendSets["bs-v6"].backends[0].ipAddress, "2603:c024::10");
+  assert.equal(lastCreatedNlbBody.listeners["ls-v4"].name, "ls-v4");
+  assert.equal(lastCreatedNlbBody.listeners["ls-v6"].name, "ls-v6");
 
   // 4) Region catalog & Home Region subscription
   const catRes = await app.request("/api/cfgs/cfg_test1/region-catalog?region=ap-osaka-1", {}, env);
@@ -827,6 +837,14 @@ function createStatefulMultiRegionMock(cfgRow) {
         const reg = state.regions[regName];
         if (req.method === "POST" && req.uri.endsWith("/20200501/networkLoadBalancers")) {
           const body = JSON.parse(req.body);
+          const lsErrors = Object.entries(body.listeners || {})
+            .filter(([k, v]) => !v?.name || v.name !== k)
+            .map(([k]) => `listeners[${k}].name must not be null`);
+          if (lsErrors.length) {
+            return new Response(JSON.stringify({ code: "InvalidParameter", message: lsErrors.join("; ") }), {
+              status: 400, headers: { "content-type": "application/json" },
+            });
+          }
           const id = nextId("networkloadbalancer");
           const nlb = {
             id,

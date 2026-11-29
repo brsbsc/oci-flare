@@ -66,6 +66,7 @@ export function buildInlineNlbDetails({
   };
   const listeners = {
     "ls-v4": {
+      name: "ls-v4",
       protocol,
       port: listenPort,
       defaultBackendSetName: "bs-v4",
@@ -90,6 +91,7 @@ export function buildInlineNlbDetails({
       ],
     };
     listeners["ls-v6"] = {
+      name: "ls-v6",
       protocol,
       port: listenPort,
       defaultBackendSetName: "bs-v6",
