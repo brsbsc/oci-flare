@@ -1542,3 +1542,495 @@ test("Frontend 4-tab network suite, 401 auth handling, a11y/CSS tokens, and READ
   assert.ok(readme.includes("oci-nlb.js"));
   assert.ok(readme.includes("network-ext.js"));
 });
+
+test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpanel across all 4 sub-tabs and scope switches", async () => {
+  class MiniNode {
+    constructor(nodeType, name = "") {
+      this.nodeType = nodeType;
+      this.tagName = name.toUpperCase();
+      this.nodeValue = "";
+      this.parentNode = null;
+      this.childNodes = [];
+      this.attrs = {};
+      this.listeners = new Map();
+      this.style = {};
+      this.dataset = {};
+      this.value = "";
+      this.checked = false;
+      this.disabled = false;
+      this.multiple = false;
+      this.selectedIndex = -1;
+      const self = this;
+      this.classList = {
+        _set() {
+          return new Set(String(self.className || "").split(/\s+/).filter(Boolean));
+        },
+        add(...cls) {
+          const s = this._set();
+          cls.forEach((c) => c && s.add(c));
+          self.className = [...s].join(" ");
+        },
+        remove(...cls) {
+          const s = this._set();
+          cls.forEach((c) => s.delete(c));
+          self.className = [...s].join(" ");
+        },
+        toggle(c, force) {
+          const s = this._set();
+          const add = force === undefined ? !s.has(c) : !!force;
+          if (add) s.add(c);
+          else s.delete(c);
+          self.className = [...s].join(" ");
+          return add;
+        },
+        contains(c) {
+          return this._set().has(c);
+        },
+      };
+    }
+    get className() {
+      return this.attrs.class || "";
+    }
+    set className(v) {
+      this.attrs.class = String(v ?? "");
+    }
+    get id() {
+      return this.attrs.id || "";
+    }
+    set id(v) {
+      this.attrs.id = String(v ?? "");
+    }
+    get firstChild() {
+      return this.childNodes[0] || null;
+    }
+    get lastChild() {
+      return this.childNodes[this.childNodes.length - 1] || null;
+    }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx >= 0 ? this.parentNode.childNodes[idx + 1] || null : null;
+    }
+    get previousSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx > 0 ? this.parentNode.childNodes[idx - 1] || null : null;
+    }
+    get options() {
+      return this.childNodes.filter((c) => c.nodeType === 1 && c.tagName === "OPTION");
+    }
+    get textContent() {
+      if (this.nodeType === 3) return this.nodeValue;
+      if (this.nodeType === 8) return "";
+      return this.childNodes.map((c) => c.textContent).join("");
+    }
+    set textContent(v) {
+      for (const c of this.childNodes) c.parentNode = null;
+      this.childNodes = [];
+      if (v !== "" && v !== null && v !== undefined) {
+        const t = new MiniNode(3, "#text");
+        t.nodeValue = String(v);
+        this.appendChild(t);
+      }
+    }
+    insertBefore(node, anchor = null) {
+      if (node.parentNode) node.parentNode.removeChild(node);
+      node.parentNode = this;
+      if (!anchor) {
+        this.childNodes.push(node);
+      } else {
+        const idx = this.childNodes.indexOf(anchor);
+        if (idx >= 0) this.childNodes.splice(idx, 0, node);
+        else this.childNodes.push(node);
+      }
+      return node;
+    }
+    appendChild(node) {
+      return this.insertBefore(node, null);
+    }
+    removeChild(node) {
+      const idx = this.childNodes.indexOf(node);
+      if (idx >= 0) {
+        this.childNodes.splice(idx, 1);
+        node.parentNode = null;
+      }
+      return node;
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+    }
+    getAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+    }
+    hasAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, k);
+    }
+    removeAttribute(k) {
+      delete this.attrs[k];
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(fn);
+    }
+    removeEventListener(type, fn) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    dispatchEvent(evt) {
+      const e = {
+        target: this,
+        currentTarget: this,
+        preventDefault() {},
+        stopPropagation() {},
+        ...evt,
+      };
+      for (const fn of [...(this.listeners.get(e.type) || [])]) fn(e);
+      return true;
+    }
+    click() {
+      this.dispatchEvent({ type: "click", button: 0 });
+    }
+    focus() {}
+    scrollIntoView() {}
+    matches(sel) {
+      if (this.nodeType !== 1) return false;
+      if (sel.startsWith("#")) return this.id === sel.slice(1);
+      const attrMatch = sel.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+      if (attrMatch) {
+        const [, k, val] = attrMatch;
+        return val === undefined ? this.hasAttribute(k) : this.getAttribute(k) === val;
+      }
+      return this.tagName === sel.toUpperCase();
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.childNodes) {
+          if (c.nodeType === 1) {
+            if (c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+  }
+
+  const savedGlobals = {};
+  const globalKeys = ["window", "document", "localStorage", "location", "history", "navigator", "CustomEvent", "Element", "SVGElement", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame", "getComputedStyle", "fetch"];
+  for (const k of globalKeys) savedGlobals[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+
+  const storage = new Map([["oci_mini_token", "test-jwt-token"]]);
+  const docEl = new MiniNode(1, "html");
+  const headEl = new MiniNode(1, "head");
+  const bodyEl = new MiniNode(1, "body");
+  const appEl = new MiniNode(1, "div");
+  appEl.id = "app";
+  bodyEl.appendChild(appEl);
+  docEl.appendChild(headEl);
+  docEl.appendChild(bodyEl);
+  const origHeadInsert = headEl.insertBefore.bind(headEl);
+  headEl.insertBefore = (node, anchor = null) => {
+    const res = origHeadInsert(node, anchor);
+    if (node.tagName === "LINK") queueMicrotask(() => node.dispatchEvent({ type: "load" }));
+    return res;
+  };
+
+  const loc = {
+    href: "https://oci.wwxw.de/cfgs/cfg_test/network",
+    origin: "https://oci.wwxw.de",
+    protocol: "https:",
+    host: "oci.wwxw.de",
+    hostname: "oci.wwxw.de",
+    port: "",
+    pathname: "/cfgs/cfg_test/network",
+    search: "",
+    hash: "",
+    assign() {},
+    replace() {},
+  };
+
+  const updateLoc = (url) => {
+    const u = new URL(url, loc.origin);
+    loc.href = u.href;
+    loc.pathname = u.pathname;
+    loc.search = u.search;
+    loc.hash = u.hash;
+  };
+
+  const doc = {
+    nodeType: 9,
+    documentElement: docEl,
+    head: headEl,
+    body: bodyEl,
+    activeElement: bodyEl,
+    createElement: (tag) => new MiniNode(1, tag),
+    createElementNS: (_ns, tag) => new MiniNode(1, tag),
+    createTextNode: (txt) => {
+      const n = new MiniNode(3, "#text");
+      n.nodeValue = String(txt ?? "");
+      return n;
+    },
+    createComment: (txt) => {
+      const n = new MiniNode(8, "#comment");
+      n.nodeValue = String(txt ?? "");
+      return n;
+    },
+    getElementsByTagName: (tag) => docEl.querySelectorAll(tag),
+    querySelector: (sel) => docEl.querySelector(sel),
+    querySelectorAll: (sel) => docEl.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const win = {
+    document: doc,
+    location: loc,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    history: {
+      state: {},
+      length: 1,
+      pushState(_st, _t, url) {
+        if (url) updateLoc(url);
+      },
+      replaceState(_st, _t, url) {
+        if (url) updateLoc(url);
+      },
+      go() {},
+    },
+    navigator: { userAgent: "node-test", clipboard: { writeText: async () => {} } },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+    getComputedStyle: () => ({ transitionDuration: "0s", animationDuration: "0s" }),
+    requestAnimationFrame: (cb) => setTimeout(cb, 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    CustomEvent: class CustomEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.detail = init.detail;
+      }
+    },
+    MutationObserver: class { observe() {} disconnect() {} },
+  };
+
+  const apiCalls = [];
+  const mockFetch = async (input) => {
+    const u = new URL(String(input), "https://oci.wwxw.de");
+    const p = u.pathname + u.search;
+    apiCalls.push(p);
+    const jsonRes = (obj) => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => obj,
+      text: async () => JSON.stringify(obj),
+    });
+    if (u.pathname === "/api/meta") return jsonRes({ version: "1.0.0" });
+    if (u.pathname === "/api/cfgs/cfg_test") {
+      return jsonRes({
+        item: {
+          id: "cfg_test",
+          name: "伦敦测试号",
+          region: "uk-london-1",
+          regions: ["uk-london-1", "ap-chuncheon-1"],
+          tenancyOcid: "ocid1.tenancy.oc1..root",
+          compartmentId: "ocid1.tenancy.oc1..root",
+          status: "active",
+        },
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/regions") {
+      return jsonRes({ items: ["uk-london-1", "ap-chuncheon-1"], cached: true });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/compartments") {
+      return jsonRes({
+        defaultId: "ocid1.tenancy.oc1..root",
+        items: [{ id: "ocid1.tenancy.oc1..root", name: "根区间", path: "根区间", isRoot: true }],
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/network") {
+      const reg = u.searchParams.get("region") || "uk-london-1";
+      return jsonRes({
+        vcns: [{ id: "ocid1.vcn.1", name: `vcn-${reg}`, state: "AVAILABLE", cidr: "10.0.0.0/16", ipv6: "", subnetCount: 1 }],
+        subnets: [{ id: "ocid1.subnet.1", name: `subnet-${reg}`, state: "AVAILABLE", cidr: "10.0.0.0/24", vcnName: `vcn-${reg}`, prohibitInternetIngress: false }],
+        securityLists: [{ id: "ocid1.seclist.1", name: "sl-default", vcnName: `vcn-${reg}`, ingressCount: 2, egressCount: 1 }],
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/route-tables") {
+      return jsonRes({
+        routeTables: [{ id: "ocid1.routetable.1", name: "rt-default", vcnId: "ocid1.vcn.1", vcnName: "vcn-uk-london-1", rules: [] }],
+        targets: [],
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/drgs") {
+      return jsonRes({
+        drgs: [{ id: "ocid1.drg.1", name: "drg-demo", state: "AVAILABLE" }],
+        attachments: [],
+        rpcs: [{ id: "ocid1.remotepeeringconnection.1", name: "rpc-demo", drgId: "ocid1.drg.1", drgName: "drg-demo", peeringStatus: "PEERED", peerRegionName: "ap-chuncheon-1" }],
+        vcns: [{ id: "ocid1.vcn.1", name: "vcn-uk-london-1", cidr: "10.0.0.0/16" }],
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/nlbs") {
+      return jsonRes({
+        items: [{ id: "ocid1.networkloadbalancer.1", name: "nlb-demo", state: "ACTIVE", isPrivate: false, listenerCount: 1, backendSetCount: 1, publicIpv4: "152.67.10.20", privateIpv4: "10.99.0.5" }],
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/relays") {
+      return jsonRes({
+        items: [{
+          id: "rel_1",
+          name: "kr-to-lon",
+          status: "active",
+          phase: "done",
+          regionA: "ap-chuncheon-1",
+          regionB: "uk-london-1",
+          instanceBId: "ocid1.instance.1",
+          instanceBName: "lon-vm",
+          nlbPublicIpv4: "158.180.1.2",
+          nlbPublicIpv6: "",
+          config: { protocol: "TCP_AND_UDP", listenPort: 0, enableIpv6: false },
+          state: { a: { vcnCidr: "10.200.0.0/16" }, b: { privateIpv4: "10.0.0.8" } },
+          lastMessage: "就绪",
+        }],
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/region-catalog") {
+      return jsonRes({
+        homeRegion: "uk-london-1",
+        totalSubscribed: 2,
+        readyCount: 2,
+        subscribed: [
+          { regionName: "uk-london-1", status: "READY", isHomeRegion: true },
+          { regionName: "ap-chuncheon-1", status: "READY", isHomeRegion: false },
+        ],
+        available: [],
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/security-lists/ocid1.seclist.1") {
+      return jsonRes({
+        item: {
+          id: "ocid1.seclist.1",
+          name: "sl-default",
+          ingress: [{ protocolLabel: "TCP", portRange: "22", target: "0.0.0.0/0", description: "ssh" }],
+          egress: [],
+        },
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/nlbs/ocid1.networkloadbalancer.1") {
+      return jsonRes({
+        item: {
+          id: "ocid1.networkloadbalancer.1",
+          name: "nlb-demo",
+          state: "ACTIVE",
+          health: { status: "OK" },
+          listeners: { ls1: { protocol: "TCP_AND_UDP", port: 0, ipVersion: "IPV4", defaultBackendSetName: "bs1" } },
+          backendSets: { bs1: { isPreserveSource: false, isFailOpen: true, backends: [{ name: "bk1", ipAddress: "10.0.0.8", port: 0 }] } },
+        },
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/instances") {
+      return jsonRes({
+        items: [{ id: "ocid1.instance.1", displayName: "lon-vm", state: "RUNNING", privateIps: ["10.0.0.8"], ipv6Addresses: ["2603:c020::2"] }],
+      });
+    }
+    return jsonRes({});
+  };
+
+  Object.defineProperty(globalThis, "window", { value: win, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "document", { value: doc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "localStorage", { value: win.localStorage, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "location", { value: loc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "history", { value: win.history, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "navigator", { value: win.navigator, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "CustomEvent", { value: win.CustomEvent, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "Element", { value: MiniNode, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "SVGElement", { value: MiniNode, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "MutationObserver", { value: win.MutationObserver, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "requestAnimationFrame", { value: win.requestAnimationFrame, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "cancelAnimationFrame", { value: win.cancelAnimationFrame, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "getComputedStyle", { value: win.getComputedStyle, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "fetch", { value: mockFetch, configurable: true, writable: true });
+
+  const flush = async (rounds = 8) => {
+    for (let i = 0; i < rounds; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+
+  try {
+    await import("../web-dist/assets/index-DwZEqr4A.js");
+    await flush(12);
+
+    // 1) Base tab must render VCN, Subnet, RouteTablesCard, and SecurityList inside role="tabpanel"
+    const panelBase = docEl.querySelector('[role="tabpanel"]');
+    assert.ok(panelBase, "role=tabpanel must exist");
+    assert.ok(panelBase.childNodes.length > 0, "base tabpanel must NOT have 0 childNodes");
+    assert.match(panelBase.textContent, /虚拟云网络（VCN）/);
+    assert.match(panelBase.textContent, /vcn-uk-london-1/);
+    assert.match(panelBase.textContent, /路由表（Route Tables）/);
+    assert.match(panelBase.textContent, /rt-default/);
+    assert.match(panelBase.textContent, /sl-default/);
+
+    // Open RouteTable dialog and SecurityList dialog on Base tab
+    docEl.querySelector('[aria-label="管理规则 rt-default"]').click();
+    await flush(4);
+    assert.match(bodyEl.textContent, /添加 CIDR 路由规则/);
+    docEl.querySelector('[aria-label="管理规则 sl-default"]').click();
+    await flush(6);
+    assert.match(bodyEl.textContent, /添加入站规则/);
+
+    // 2) Switch to DRG tab -> triggers /drgs API and renders DRG & RPC items
+    docEl.querySelector("#net-tab-drg").click();
+    await flush(8);
+    assert.ok(apiCalls.some((u) => u.startsWith("/api/cfgs/cfg_test/drgs")), "clicking DRG tab must fetch /drgs");
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /drg-demo/);
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /rpc-demo/);
+
+    // 3) Switch to NLB tab -> triggers /nlbs API, renders NLB item, and opens Detail + Create dialogs
+    docEl.querySelector("#net-tab-nlb").click();
+    await flush(8);
+    assert.ok(apiCalls.some((u) => u.startsWith("/api/cfgs/cfg_test/nlbs")), "clicking NLB tab must fetch /nlbs");
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /nlb-demo/);
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /152\.67\.10\.20/);
+    docEl.querySelector('[aria-label="查看详情与健康 nlb-demo"]').click();
+    await flush(6);
+    assert.match(bodyEl.textContent, /总体健康：OK/);
+
+    // 4) Switch to Relay tab -> triggers /relays + /region-catalog, renders relay topology & opens DNS/Teardown dialogs
+    docEl.querySelector("#net-tab-relay").click();
+    await flush(8);
+    assert.ok(apiCalls.some((u) => u.startsWith("/api/cfgs/cfg_test/relays")), "clicking Relay tab must fetch /relays");
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /费用与延迟提示/);
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /kr-to-lon/);
+    docEl.querySelector('[aria-label="绑定 CF DNS kr-to-lon"]').click();
+    await flush(4);
+    assert.match(bodyEl.textContent, /完整域名记录/);
+    docEl.querySelector('[aria-label="一键拆除 kr-to-lon"]').click();
+    await flush(4);
+    assert.match(bodyEl.textContent, /将被逆序清理的本链路独享资源/);
+
+    // 5) Change region while on Relay tab, then return to Base tab -> Base tab must reload new region's VCN
+    const regionSelect = docEl.querySelector('[title="区域（Region）"]');
+    assert.ok(regionSelect, "region select in CfgDetailView must exist");
+    regionSelect.value = "ap-chuncheon-1";
+    regionSelect.dispatchEvent({ type: "change" });
+    await flush(6);
+    docEl.querySelector("#net-tab-base").click();
+    await flush(8);
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /vcn-ap-chuncheon-1/);
+  } finally {
+    for (const k of globalKeys) {
+      if (savedGlobals[k]) Object.defineProperty(globalThis, k, savedGlobals[k]);
+      else delete globalThis[k];
+    }
+  }
+});

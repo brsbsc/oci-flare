@@ -130,11 +130,15 @@ const NetworkView = defineComponent({
       cfg.value = item;
     }
 
+    let loadedBaseScope = "";
+
     async function loadBaseNetwork() {
       if (!cfgId.value) return;
+      const targetScope = `${cfgId.value}|${region.value}|${compartment.value}`;
       loading.value = true;
       try {
         net.value = await api.network(cfgId.value, region.value || undefined, compartment.value || undefined);
+        loadedBaseScope = targetScope;
         reloadTick.value++;
       } catch (e) {
         toast(e.message, "error");
@@ -145,17 +149,23 @@ const NetworkView = defineComponent({
 
     onMounted(async () => {
       await loadCfg().catch((e) => toast(e.message, "error"));
-      await ensureScope(cfg.value?.region ?? "");
+      await ensureScope(cfg.value?.region ?? "", cfg.value?.compartmentId || "");
       await loadBaseNetwork();
     });
 
     watch(cfgId, async () => {
+      loadedBaseScope = "";
       await loadCfg().catch(() => {});
-      await ensureScope(cfg.value?.region ?? "");
+      await ensureScope(cfg.value?.region ?? "", cfg.value?.compartmentId || "");
       await loadBaseNetwork();
     });
     watch([region, compartment], () => {
       if (activeTab.value === "base") loadBaseNetwork();
+    });
+    watch(activeTab, (tab) => {
+      if (tab === "base" && loadedBaseScope !== `${cfgId.value}|${region.value}|${compartment.value}`) {
+        loadBaseNetwork();
+      }
     });
 
     async function openSecList(id) {
@@ -596,17 +606,19 @@ const NetworkView = defineComponent({
           })
         ),
 
-        // 当前分区内容（role="tabpanel" 关联激活 tab 的 id）
+        // 当前分区内容（role="tabpanel" 关联激活 tab 的 id；_createVNode 元素子节点须传数组）
         h(
           "div",
           { role: "tabpanel", "aria-labelledby": `net-tab-${activeTab.value}` },
-          activeTab.value === "base"
-            ? renderBaseTab()
-            : activeTab.value === "drg"
-              ? h(DrgRpcPanel, { cfgId: cfgId.value, region: region.value, compartment: compartment.value, regions: regions.value })
-              : activeTab.value === "nlb"
-                ? h(NlbPanel, { cfgId: cfgId.value, region: region.value, compartment: compartment.value })
-                : h(RelayPanel, { cfgId: cfgId.value, defaultRegion: cfg.value?.region || "", compartment: compartment.value })
+          [
+            activeTab.value === "base"
+              ? renderBaseTab()
+              : activeTab.value === "drg"
+                ? h(DrgRpcPanel, { cfgId: cfgId.value, region: region.value, compartment: compartment.value, regions: regions.value })
+                : activeTab.value === "nlb"
+                  ? h(NlbPanel, { cfgId: cfgId.value, region: region.value, compartment: compartment.value })
+                  : h(RelayPanel, { cfgId: cfgId.value, defaultRegion: cfg.value?.region || "", compartment: compartment.value }),
+          ]
         ),
       ]);
   },
