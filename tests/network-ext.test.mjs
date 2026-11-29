@@ -1339,6 +1339,30 @@ test("Cross-region NLB relay 5+4 state machine: cross-compartment DRG reuse, IPv
   assert.equal(nlb1Cloud.backendSets["bs-v4"].healthChecker.port, 22);
   assert.equal(nlb1Cloud.backendSets["bs-v6"].healthChecker.port, 22);
 
+  // Rotate entry NLB IP in-place (replaces blocked NLB ephemeral IP without touching VCN/DRG/RPC)
+  const oldNlbId = item1.state.a.nlbId;
+  const oldPubIpv4 = item1.nlbPublicIpv4;
+  const oldVcnId = item1.state.a.vcnId;
+  const vcnCallsBeforeRotate = state.createVcnCalls;
+  const rotRes = await app.request(`/api/cfgs/cfg_relay1/relays/${relay1.id}/rotate-ip`, { method: "POST" }, env);
+  assert.equal(rotRes.status, 200);
+  let rotItem = (await rotRes.json()).item;
+  assert.equal(rotItem.status, "provisioning");
+  assert.equal(rotItem.phase, "nlb_rotate");
+  for (let i = 0; i < 10; i++) {
+    const sRes = await app.request(`/api/cfgs/cfg_relay1/relays/${relay1.id}/step`, { method: "POST" }, env);
+    const sBody = await sRes.json();
+    rotItem = sBody.item;
+    if (sBody.done) break;
+  }
+  assert.equal(rotItem.status, "active");
+  assert.equal(rotItem.state.a.vcnId, oldVcnId, "VCN must be preserved during NLB IP rotation");
+  assert.equal(state.createVcnCalls, vcnCallsBeforeRotate, "must NOT create a new VCN during IP rotation");
+  assert.ok(state.deletedResources.includes(oldNlbId), "old NLB must be deleted during IP rotation");
+  assert.notEqual(rotItem.state.a.nlbId, oldNlbId, "new NLB OCID must be created");
+  assert.notEqual(rotItem.nlbPublicIpv4, oldPubIpv4, "new public IPv4 must be assigned");
+  item1 = rotItem;
+
   // Bind Cloudflare DNS on Relay #1 (creates A + AAAA)
   const dnsRes = await app.request(`/api/cfgs/cfg_relay1/relays/${relay1.id}/dns`, {
     method: "POST",
@@ -2051,6 +2075,26 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
         ],
       });
     }
+    if (u.pathname === "/api/cfgs/cfg_test/relays/rel_1/rotate-ip") {
+      return jsonRes({
+        item: {
+          id: "rel_1",
+          name: "kr-to-lon",
+          status: "active",
+          phase: "active",
+          regionA: "ap-chuncheon-1",
+          regionB: "uk-london-1",
+          instanceBId: "ocid1.instance.1",
+          instanceBName: "lon-vm",
+          nlbPublicIpv4: "134.185.127.99",
+          nlbPublicIpv6: "",
+          config: { protocol: "TCP_AND_UDP", listenPort: 0, healthPort: 22, enableIpv6: false },
+          live: { rpcPeeringStatus: "PEERED", nlbState: "ACTIVE", health: { status: "OK" } },
+          state: { a: { vcnCidr: "10.200.0.0/16" }, b: { privateIpv4: "10.0.0.8" } },
+          lastMessage: "已更换入口公网 IP",
+        },
+      });
+    }
     if (u.pathname === "/api/cfgs/cfg_test/relays/rel_1/health-port") {
       return jsonRes({
         item: {
@@ -2238,6 +2282,17 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     hcForm.dispatchEvent({ type: "submit" });
     await flush(6);
     assert.ok(apiCalls.includes("/api/cfgs/cfg_test/relays/rel_1/health-port"), "submitting healthPort dialog must POST /health-port");
+
+    // Rotate IP button must exist on active relay and POST /rotate-ip upon confirmation
+    const rotateBtn = docEl.querySelector('[aria-label="更换入口 IP kr-to-lon"]');
+    assert.ok(rotateBtn, "rotate entry IP button must exist on active relay");
+    rotateBtn.click();
+    await flush(4);
+    const confirmRotateBtn = bodyEl.querySelectorAll("button").find((b) => b.textContent.includes("确认更换 IP"));
+    assert.ok(confirmRotateBtn, "confirm rotate IP modal button must appear");
+    confirmRotateBtn.click();
+    await flush(6);
+    assert.ok(apiCalls.includes("/api/cfgs/cfg_test/relays/rel_1/rotate-ip"), "confirming rotate IP must POST /rotate-ip");
 
     docEl.querySelector('[aria-label="绑定 CF DNS kr-to-lon"]').click();
     await flush(4);

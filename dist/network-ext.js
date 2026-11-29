@@ -1399,6 +1399,42 @@ export function registerNetworkExt(app, deps) {
       return { item: publicRelay(updated), done: false, waitMs: 500 };
     }
 
+    // Phase 5a: nlb_rotate (仅删除旧入口 NLB 并无缝进入 nlb_provision 获取全新公网 IP，保留 VCN/DRG/RPC)
+    if (relayRow.phase === "nlb_rotate") {
+      if (state.a.nlbOwned && state.a.nlbId) {
+        const clientsA = await clientsFor(env, cfgRow, relayRow.region_a, compA);
+        const nlbA = createNlbClient(clientsA, common);
+        if (!state.a.nlbDeleteRequested) {
+          try {
+            await nlbA.deleteNetworkLoadBalancer({ networkLoadBalancerId: state.a.nlbId });
+          } catch (e) {
+            if (!isNotFound(e)) throw e;
+          }
+          state.a.nlbDeleteRequested = true;
+          state.lastMessage = "已发起释放旧入口 NLB，等待云端回收旧 IP…";
+          const updated = await saveRelay(env, relayRow, { phase: "nlb_rotate", state, lastError: null }, expectedLock);
+          return { item: publicRelay(updated), done: false, waitMs: 3000 };
+        }
+        try {
+          const detail = (await nlbA.getNetworkLoadBalancer({ networkLoadBalancerId: state.a.nlbId })).networkLoadBalancer;
+          if (detail && (detail.lifecycleState || "").toUpperCase() !== "DELETED") {
+            state.lastMessage = `正在等待旧入口 NLB 释放完成（${detail.lifecycleState}）…`;
+            const updated = await saveRelay(env, relayRow, { phase: "nlb_rotate", state, lastError: null }, expectedLock);
+            return { item: publicRelay(updated), done: false, waitMs: 3000 };
+          }
+        } catch (e) {
+          if (!isNotFound(e)) throw e;
+        }
+      }
+      state.a.nlbId = "";
+      state.a.nlbOwned = false;
+      state.a.nlbDeleteRequested = false;
+      state.nlbRotateSeq = Number(state.nlbRotateSeq || 0) + 1;
+      state.lastMessage = "旧入口 NLB 已释放，正在创建新入口 NLB 分配全新公网 IP…";
+      const updated = await saveRelay(env, relayRow, { phase: "nlb_provision", state, lastError: null }, expectedLock);
+      return { item: publicRelay(updated), done: false, waitMs: 800 };
+    }
+
     // Phase 5: nlb_provision (内联创建免费公网 NLB 并等待 ACTIVE 提取公网 IP)
     if (relayRow.phase === "nlb_provision") {
       const clientsA = await clientsFor(env, cfgRow, relayRow.region_a, compA);
@@ -1420,9 +1456,12 @@ export function registerNetworkExt(app, deps) {
           backendIp: state.b.privateIpv4,
           backendIpv6: cfg.enableIpv6 ? state.b.ipv6 : "",
         });
+        const retryToken = state.nlbRotateSeq
+          ? `rly-${relayRow.id}-${state.nlbRotateSeq}`.slice(0, 64)
+          : `rly-${relayRow.id}`.slice(0, 64);
         const created = await nlbA.createNetworkLoadBalancer({
           createNetworkLoadBalancerDetails: details,
-          opcRetryToken: `rly-${relayRow.id}`.slice(0, 64),
+          opcRetryToken: retryToken,
         });
         state.a.nlbId = created.networkLoadBalancer?.id || "";
         state.a.nlbOwned = true;
@@ -1943,6 +1982,35 @@ export function registerNetworkExt(app, deps) {
     } catch (e) {
       return Response.json({ error: errorMessage(e) }, { status: 400 });
     }
+  });
+
+  app.post("/api/cfgs/:id/relays/:relayId/rotate-ip", async (c) => {
+    const { row: cfgRow, resp } = await requireCfg(c);
+    if (resp) return resp;
+    const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
+      .bind(c.req.param("relayId"), cfgRow.id)
+      .first();
+    if (!relayRow) return Response.json({ error: "组网链路不存在" }, { status: 404 });
+    if (isRelayLocked(relayRow)) {
+      return Response.json({ error: "当前链路正在执行云端操作，请稍候 2 秒再试" }, { status: 409 });
+    }
+    if (relayRow.status !== "active") return badRequest("仅运行中（active）的链路支持更换入口公网 IP");
+    const state = parseState(relayRow.state_json);
+    state.a = state.a || {};
+    state.a.nlbDeleteRequested = false;
+    state.failedPhase = null;
+    state.transientRetries = 0;
+    state.live = null;
+    state.lastMessage = "正在释放当前入口 NLB 并重新分配全新公网 IP（保留底层 VCN / DRG / RPC）…";
+    const updated = await saveRelay(c.env, relayRow, {
+      status: "provisioning",
+      phase: "nlb_rotate",
+      nlbPublicIpv4: "",
+      nlbPublicIpv6: "",
+      state,
+      lastError: null,
+    });
+    return c.json({ item: publicRelay(updated) });
   });
 
   app.post("/api/cfgs/:id/relays/:relayId/health-port", async (c) => {

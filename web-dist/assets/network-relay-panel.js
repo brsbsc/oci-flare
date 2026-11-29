@@ -560,6 +560,25 @@ export const RelayPanel = defineComponent({
       }
     }
 
+    async function onRotateRelayIp(r) {
+      const ok = await confirm({
+        title: "更换入口 NLB 公网 IP",
+        message: `确定为「${r.name}」重建入口 NLB 以更换全新公网 IP？`,
+        hint: "仅删除并重建入口区域 NLB（约需 45–60 秒），底层独立 VCN、DRG、跨区 RPC 与路由规则完全保留。若已绑定 DNS，获取新 IP 后请重新同步一次解析。",
+        confirmText: "确认更换 IP",
+      });
+      if (!ok) return;
+      try {
+        const res = await networkApi.rotateRelayIp(props.cfgId, r.id);
+        const idx = relays.value.findIndex((x) => x.id === r.id);
+        if (idx >= 0 && res.item) relays.value[idx] = res.item;
+        toast("已启动更换入口公网 IP，正在自动重建 NLB…", "success");
+        scheduleNextStep(300);
+      } catch (e) {
+        toast(e.message, "error");
+      }
+    }
+
     function openHealthPortDialog(r) {
       hcTarget.value = r;
       hcPort.value = Number(r.config?.healthPort) || 22;
@@ -666,7 +685,8 @@ export const RelayPanel = defineComponent({
         TEARDOWN_STEPS.some((s) => s.key === r.phase || s.key === r.failedPhase)
           ? TEARDOWN_STEPS
           : PROVISION_STEPS;
-      const currentKey = r.status === "failed" ? (r.failedPhase || r.phase) : r.phase;
+      const rawKey = r.status === "failed" ? (r.failedPhase || r.phase) : r.phase;
+      const currentKey = rawKey === "nlb_rotate" ? "nlb_provision" : rawKey;
       const activeIdx = steps.findIndex((s) => s.key === currentKey);
       return h(
         "ol",
@@ -781,6 +801,13 @@ export const RelayPanel = defineComponent({
                             UiButton,
                             { size: "sm", variant: "secondary", "aria-label": `刷新健康 ${r.name}`, onClick: () => onRefreshRelay(r) },
                             { default: () => "刷新健康" }
+                          )
+                        : null,
+                      r.status === "active"
+                        ? h(
+                            UiButton,
+                            { size: "sm", variant: "secondary", "aria-label": `更换入口 IP ${r.name}`, onClick: () => onRotateRelayIp(r) },
+                            { default: () => "换入口 IP" }
                           )
                         : null,
                       r.status === "active"
