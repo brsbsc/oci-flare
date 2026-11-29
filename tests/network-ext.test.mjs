@@ -112,6 +112,12 @@ test("createNlbClient uses composeRequest + FetchHttpClient with endpointService
             { status: 200, headers: { "content-type": "application/json" } }
           );
         }
+        if (req.method === "PUT" && req.uri.includes("/backendSets/") && req.uri.endsWith("/healthChecker")) {
+          return new Response("", {
+            status: 202,
+            headers: { "opc-work-request-id": "ocid1.wr.hc1", "opc-request-id": "req-hc-1" },
+          });
+        }
         if (req.method === "DELETE") {
           return new Response(
             JSON.stringify({ code: "NotAuthorizedOrNotFound", message: "NLB not found" }),
@@ -187,6 +193,16 @@ test("createNlbClient uses composeRequest + FetchHttpClient with endpointService
   const health = await nlb.getNetworkLoadBalancerHealth({ networkLoadBalancerId: "ocid1.networkloadbalancer.1" });
   assert.equal(health.networkLoadBalancerHealth.status, "OK");
 
+  const hcUpdated = await nlb.updateHealthChecker({
+    networkLoadBalancerId: "ocid1.networkloadbalancer.1",
+    backendSetName: "bs-v4",
+    updateHealthCheckerDetails: { protocol: "TCP", port: 22 },
+  });
+  assert.equal(hcUpdated.opcWorkRequestId, "ocid1.wr.hc1");
+  assert.equal(sentRequests[3].method, "PUT");
+  assert.ok(sentRequests[3].uri.endsWith("/20200501/networkLoadBalancers/ocid1.networkloadbalancer.1/backendSets/bs-v4/healthChecker"));
+  assert.deepEqual(JSON.parse(sentRequests[3].body), { protocol: "TCP", port: 22 });
+
   await assert.rejects(
     () => nlb.deleteNetworkLoadBalancer({ networkLoadBalancerId: "ocid1.networkloadbalancer.missing" }),
     (err) => err.statusCode === 404 && err.serviceError?.code === "NotAuthorizedOrNotFound" && /NLB not found/.test(err.message)
@@ -197,7 +213,17 @@ test("createNlbClient uses composeRequest + FetchHttpClient with endpointService
 // Task 2: 通用网络管理、区域订阅与 Worker 鉴权/建表测试
 // ---------------------------------------------------------------------------
 
-import { registerNetworkExt } from "../dist/network-ext.js";
+import { buildInlineNlbDetails, registerNetworkExt } from "../dist/network-ext.js";
+
+test("buildInlineNlbDetails defaults healthPort to 22 (SSH) so fresh Linux VMs pass OCI initial health check", () => {
+  const details = buildInlineNlbDetails({
+    compartmentId: "ocid1.comp.1",
+    displayName: "nlb-default-hc",
+    subnetId: "ocid1.subnet.1",
+    backendIp: "10.0.0.8",
+  });
+  assert.equal(details.backendSets["bs-v4"].healthChecker.port, 22);
+});
 
 function createTestApp() {
   const routes = [];
@@ -867,12 +893,35 @@ function createStatefulMultiRegionMock(cfgRow) {
           if (!nlb) return new Response(JSON.stringify({ code: "NotFound", message: "not found" }), { status: 404 });
           return new Response(JSON.stringify({ status: "OK", backendSetHealths: { "bs-v4": { status: "OK" } } }), { status: 200 });
         }
+        const mHc = req.uri.match(/\/20200501\/networkLoadBalancers\/([^/?]+)\/backendSets\/([^/?]+)\/healthChecker$/);
+        if (req.method === "PUT" && mHc) {
+          const id = decodeURIComponent(mHc[1]);
+          const bsName = decodeURIComponent(mHc[2]);
+          const nlb = reg.nlbs.get(id);
+          if (!nlb) return new Response(JSON.stringify({ code: "NotFound", message: "not found" }), { status: 404 });
+          if (nlb.lifecycleState === "UPDATING") {
+            return new Response(
+              JSON.stringify({ code: "Conflict", message: "Cannot perform operation while Network Load Balancer is in UPDATING state" }),
+              { status: 409, headers: { "content-type": "application/json" } }
+            );
+          }
+          const patch = req.body ? JSON.parse(req.body) : {};
+          if (!nlb.backendSets?.[bsName]) {
+            return new Response(JSON.stringify({ code: "NotFound", message: "backendSet not found" }), { status: 404 });
+          }
+          nlb.backendSets[bsName].healthChecker = {
+            ...(nlb.backendSets[bsName].healthChecker || {}),
+            ...patch,
+          };
+          nlb.lifecycleState = "UPDATING";
+          return new Response("", { status: 202, headers: { "opc-work-request-id": `wr-hc-${bsName}` } });
+        }
         const mGet = req.uri.match(/\/20200501\/networkLoadBalancers\/([^/?]+)$/);
         if (req.method === "GET" && mGet) {
           const id = decodeURIComponent(mGet[1]);
           const nlb = reg.nlbs.get(id);
           if (!nlb) return new Response(JSON.stringify({ code: "NotFound", message: "not found" }), { status: 404 });
-          if (nlb.lifecycleState === "CREATING") nlb.lifecycleState = "ACTIVE";
+          if (nlb.lifecycleState === "CREATING" || nlb.lifecycleState === "UPDATING") nlb.lifecycleState = "ACTIVE";
           if (nlb.lifecycleState === "DELETING") {
             reg.nlbs.delete(id);
             return new Response(JSON.stringify({ code: "NotFound", message: "deleted" }), { status: 404 });
@@ -1271,6 +1320,24 @@ test("Cross-region NLB relay 5+4 state machine: cross-compartment DRG reuse, IPv
   const refData = await refRes.json();
   assert.equal(refData.live.rpcPeeringStatus, "PEERED");
   assert.equal(refData.live.health.status, "OK");
+
+  // Update healthPort in-place on active dual-stack relay (must reject 0 and sequence bs-v4 + bs-v6 without 409 Conflict)
+  const badHcRes = await app.request(`/api/cfgs/cfg_relay1/relays/${relay1.id}/health-port`, {
+    method: "POST",
+    body: { healthPort: 0 },
+  }, env);
+  assert.equal(badHcRes.status, 400);
+
+  const okHcRes = await app.request(`/api/cfgs/cfg_relay1/relays/${relay1.id}/health-port`, {
+    method: "POST",
+    body: { healthPort: 22 },
+  }, env);
+  assert.equal(okHcRes.status, 200);
+  const okHcBody = await okHcRes.json();
+  assert.equal(okHcBody.item.config.healthPort, 22);
+  const nlb1Cloud = state.regions["ap-chuncheon-1"].nlbs.get(item1.state.a.nlbId);
+  assert.equal(nlb1Cloud.backendSets["bs-v4"].healthChecker.port, 22);
+  assert.equal(nlb1Cloud.backendSets["bs-v6"].healthChecker.port, 22);
 
   // Bind Cloudflare DNS on Relay #1 (creates A + AAAA)
   const dnsRes = await app.request(`/api/cfgs/cfg_relay1/relays/${relay1.id}/dns`, {
@@ -1961,7 +2028,8 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
             instanceBName: "lon-vm",
             nlbPublicIpv4: "158.180.1.2",
             nlbPublicIpv6: "",
-            config: { protocol: "TCP_AND_UDP", listenPort: 0, enableIpv6: false },
+            config: { protocol: "TCP_AND_UDP", listenPort: 0, healthPort: 4543, enableIpv6: false },
+            live: { rpcPeeringStatus: "PEERED", nlbState: "ACTIVE", health: { status: "CRITICAL" } },
             state: { a: { vcnCidr: "10.200.0.0/16" }, b: { privateIpv4: "10.0.0.8" } },
             lastMessage: "就绪",
           },
@@ -1981,6 +2049,26 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
             lastMessage: "跨区中转链路与向导新建资源已安全拆除完毕",
           },
         ],
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/relays/rel_1/health-port") {
+      return jsonRes({
+        item: {
+          id: "rel_1",
+          name: "kr-to-lon",
+          status: "active",
+          phase: "active",
+          regionA: "ap-chuncheon-1",
+          regionB: "uk-london-1",
+          instanceBId: "ocid1.instance.1",
+          instanceBName: "lon-vm",
+          nlbPublicIpv4: "158.180.1.2",
+          nlbPublicIpv6: "",
+          config: { protocol: "TCP_AND_UDP", listenPort: 0, healthPort: 22, enableIpv6: false },
+          live: { rpcPeeringStatus: "PEERED", nlbState: "ACTIVE", health: { status: "UNKNOWN" } },
+          state: { a: { vcnCidr: "10.200.0.0/16" }, b: { privateIpv4: "10.0.0.8" } },
+          lastMessage: "已将入口 NLB 健康检查更新为 TCP 22",
+        },
       });
     }
     if (u.pathname === "/api/cfgs/cfg_test/region-subscriptions") {
@@ -2128,8 +2216,29 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     await flush(4);
     assert.equal(wizSelects[1].value, "uk-london-1", "regionB must auto-swap when regionA picks previous regionB");
     assert.equal(nameField.value, "chuncheon-to-london", "untouched relay name must auto-update when regionA/regionB change");
+    const wizardNumberInputs = wizardDialog.querySelectorAll('input[type="number"]');
+    assert.equal(String(wizardNumberInputs[1]?.value), "22", "wizard TCP healthPort must default to 22 (SSH)");
     wizardDialog.querySelector('button[aria-label="关闭"]').click();
     await flush(2);
+
+    // CRITICAL health relay card must display actionable warning & allow updating healthPort in-place to 22
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /首次健康检查通过前不会转发/);
+    const editHcBtn = docEl.querySelector('[aria-label="修改健康检查端口 kr-to-lon"]');
+    assert.ok(editHcBtn, "edit healthPort button must exist on active relay");
+    editHcBtn.click();
+    await flush(4);
+    const hcDialog = bodyEl.querySelector('div[aria-label="修改健康检查端口 · kr-to-lon"]');
+    assert.ok(hcDialog, "update healthPort dialog must open");
+    const hcInput = hcDialog.querySelector('input[type="number"]');
+    assert.ok(hcInput, "healthPort number input must exist");
+    hcInput.value = "22";
+    hcInput.dispatchEvent({ type: "input" });
+    await flush(2);
+    const hcForm = hcDialog.querySelector("form");
+    hcForm.dispatchEvent({ type: "submit" });
+    await flush(6);
+    assert.ok(apiCalls.includes("/api/cfgs/cfg_test/relays/rel_1/health-port"), "submitting healthPort dialog must POST /health-port");
+
     docEl.querySelector('[aria-label="绑定 CF DNS kr-to-lon"]').click();
     await flush(4);
     assert.match(bodyEl.textContent, /完整域名记录/);

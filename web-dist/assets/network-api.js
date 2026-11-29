@@ -193,6 +193,7 @@ export const networkApi = {
   stepRelay: (cfgId, relayId) => extFetch(`/cfgs/${cfgId}/relays/${relayId}/step`, { method: "POST" }),
   retryRelay: (cfgId, relayId) => extFetch(`/cfgs/${cfgId}/relays/${relayId}/retry`, { method: "POST" }),
   refreshRelay: (cfgId, relayId) => extFetch(`/cfgs/${cfgId}/relays/${relayId}/refresh`, { method: "POST" }),
+  updateRelayHealthPort: (cfgId, relayId, body) => extFetch(`/cfgs/${cfgId}/relays/${relayId}/health-port`, { method: "POST", body }),
   bindRelayDns: (cfgId, relayId, body) => extFetch(`/cfgs/${cfgId}/relays/${relayId}/dns`, { method: "POST", body }),
   teardownRelay: (cfgId, relayId, body) => extFetch(`/cfgs/${cfgId}/relays/${relayId}/teardown`, { method: "POST", body }),
   deleteRelay: (cfgId, relayId) => extFetch(`/cfgs/${cfgId}/relays/${relayId}`, { method: "DELETE" }),

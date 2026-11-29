@@ -41,7 +41,7 @@ export function buildInlineNlbDetails({
   subnetIpv6Cidr = "",
   protocol = "TCP_AND_UDP",
   listenPort = 0,
-  healthPort = 443,
+  healthPort = 22,
   isPreserveSource = false,
   isFailOpen = true,
   backendIp,
@@ -597,7 +597,7 @@ export function registerNetworkExt(app, deps) {
     const enableIpv6 = body.enableIpv6 === true;
     const protocol = String(body.protocol ?? "TCP_AND_UDP").trim().toUpperCase();
     const listenPort = parsePort(body.listenPort ?? 0, { allowZero: true });
-    const healthPort = parsePort(body.healthPort, { allowZero: false });
+    const healthPort = parsePort(body.healthPort ?? 22, { allowZero: false });
 
     if (!displayName) return badRequest("请填写 NLB 名称");
     if (!isOcidPrefix(subnetId, "ocid1.subnet.")) return badRequest("请选择有效的子网");
@@ -1444,6 +1444,18 @@ export function registerNetworkExt(app, deps) {
       }
 
       const ips = extractNlbIps(detail);
+      const initHealth = await nlbA
+        .getNetworkLoadBalancerHealth({ networkLoadBalancerId: state.a.nlbId })
+        .then((r) => r.networkLoadBalancerHealth || null)
+        .catch(() => null);
+      state.live = {
+        checkedAt: nowIso(),
+        rpcPeeringStatus: "PEERED",
+        nlbState: detail?.lifecycleState || "ACTIVE",
+        publicIpv4: ips.publicIpv4 || "",
+        publicIpv6: ips.publicIpv6 || "",
+        health: initHealth,
+      };
       state.lastMessage = "跨区 NLB 组网已完成，可直接通过入口公网 IP 连接";
       const updated = await saveRelay(env, relayRow, {
         status: "active",
@@ -1721,7 +1733,7 @@ export function registerNetworkExt(app, deps) {
     const enableIpv6 = body.enableIpv6 === true;
     const protocol = String(body.protocol ?? "TCP_AND_UDP").trim().toUpperCase();
     const listenPort = parsePort(body.listenPort ?? 0, { allowZero: true });
-    const healthPort = parsePort(body.healthPort, { allowZero: false });
+    const healthPort = parsePort(body.healthPort ?? 22, { allowZero: false });
     const failOpen = body.failOpen !== false;
     const compartmentId = String(body.compartmentId ?? body.compartment ?? "").trim() || row.compartment_id || row.tenancy_ocid;
 
@@ -1930,6 +1942,103 @@ export function registerNetworkExt(app, deps) {
       return c.json({ item: publicRelay(updated), live });
     } catch (e) {
       return Response.json({ error: errorMessage(e) }, { status: 400 });
+    }
+  });
+
+  app.post("/api/cfgs/:id/relays/:relayId/health-port", async (c) => {
+    const { row: cfgRow, resp } = await requireCfg(c);
+    if (resp) return resp;
+    const relayId = c.req.param("relayId");
+    const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
+      .bind(relayId, cfgRow.id)
+      .first();
+    if (!relayRow) return Response.json({ error: "组网链路不存在" }, { status: 404 });
+    if (relayRow.status !== "active") return badRequest("仅运行中（active）的链路支持在线修改健康检查端口");
+    const body = await c.req.json().catch(() => ({}));
+    const healthPort = parsePort(body.healthPort, { allowZero: false });
+    if (healthPort === null) return badRequest("健康检查 TCP 端口须为 1-65535（不能填 0）");
+
+    const now = Date.now();
+    const lockUntil = now + RELAY_LOCK_MS;
+    const lock = await c.env.DB.prepare(
+      "UPDATE nlb_relay SET locked_until = ? WHERE id = ? AND cfg_id = ? AND (locked_until IS NULL OR locked_until < ?)"
+    )
+      .bind(lockUntil, relayId, cfgRow.id, now)
+      .run();
+    if (!lock.meta?.changes) {
+      return Response.json({ error: "当前链路正在执行操作，请稍候重试" }, { status: 409 });
+    }
+
+    const state = parseState(relayRow.state_json);
+    if (!state.a?.nlbId) {
+      await c.env.DB.prepare("UPDATE nlb_relay SET locked_until = NULL WHERE id = ? AND locked_until = ?")
+        .bind(relayId, lockUntil)
+        .run()
+        .catch(() => {});
+      return badRequest("该链路缺少入口 NLB OCID，无法修改健康检查端口");
+    }
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    async function waitNlbIdle(nlbClient, nlbId) {
+      for (let i = 0; i < 16; i++) {
+        const d = (await nlbClient.getNetworkLoadBalancer({ networkLoadBalancerId: nlbId })).networkLoadBalancer;
+        const st = (d?.lifecycleState || "").toUpperCase();
+        if (st && st !== "UPDATING" && st !== "CREATING") return d;
+        await sleep(1500);
+      }
+      return null;
+    }
+
+    const compA = state.config?.compartmentId || cfgRow.compartment_id || cfgRow.tenancy_ocid;
+    try {
+      await runTraced(traceFor(c, cfgRow.id), async () => {
+        const clientsA = await clientsFor(c.env, cfgRow, relayRow.region_a, compA);
+        const nlbA = createNlbClient(clientsA, common);
+        const detail = await waitNlbIdle(nlbA, state.a.nlbId);
+        const bsNames = Object.keys(detail?.backendSets || {});
+        const targets = bsNames.length ? bsNames : (state.config?.enableIpv6 ? ["bs-v4", "bs-v6"] : ["bs-v4"]);
+        for (let idx = 0; idx < targets.length; idx++) {
+          const bsName = targets[idx];
+          if (idx > 0) await waitNlbIdle(nlbA, state.a.nlbId);
+          for (let attempt = 0; attempt < 6; attempt++) {
+            try {
+              await nlbA.updateHealthChecker({
+                networkLoadBalancerId: state.a.nlbId,
+                backendSetName: bsName,
+                updateHealthCheckerDetails: { protocol: "TCP", port: healthPort },
+              });
+              break;
+            } catch (err) {
+              if (isConflict(err) && attempt < 5) {
+                await sleep(1800);
+                await waitNlbIdle(nlbA, state.a.nlbId);
+                continue;
+              }
+              throw err;
+            }
+          }
+        }
+        await waitNlbIdle(nlbA, state.a.nlbId);
+      });
+
+      state.config = { ...(state.config || {}), healthPort };
+      if (state.live?.health) {
+        state.live = {
+          ...state.live,
+          checkedAt: nowIso(),
+          health: { ...state.live.health, status: "UNKNOWN" },
+        };
+      }
+      state.lastMessage = `已将入口 NLB 健康检查更新为 TCP ${healthPort}，约 15–30 秒探测生效后可点击「刷新健康」确认`;
+      const updated = await saveRelay(c.env, relayRow, { state, lastError: null }, lockUntil);
+      return c.json({ item: publicRelay(updated) });
+    } catch (e) {
+      return Response.json({ error: errorMessage(e) }, { status: 400 });
+    } finally {
+      await c.env.DB.prepare("UPDATE nlb_relay SET locked_until = NULL WHERE id = ? AND locked_until = ?")
+        .bind(relayId, lockUntil)
+        .run()
+        .catch(() => {});
     }
   });
 

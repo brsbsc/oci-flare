@@ -805,7 +805,7 @@ export const NlbPanel = defineComponent({
       isPrivate: false,
       protocol: "TCP_AND_UDP",
       listenPort: 0,
-      healthPort: 443,
+      healthPort: 22,
       backendIp: "",
       enableIpv6: false,
       backendIpv6: "",
@@ -1049,6 +1049,9 @@ export const NlbPanel = defineComponent({
                               h("span", { class: "font-mono text-slate-200" }, name),
                               h(UiBadge, { tone: bs.isPreserveSource ? "amber" : "green" }, { default: () => (bs.isPreserveSource ? "保留源IP: 开" : "保留源IP: 关") }),
                               h(UiBadge, { tone: bs.isFailOpen ? "sky" : "slate" }, { default: () => (bs.isFailOpen ? "Fail Open: 开" : "Fail Open: 关") }),
+                              bs.healthChecker?.port
+                                ? h(UiBadge, { tone: "slate" }, { default: () => `健康检测 ${bs.healthChecker.protocol || "TCP"}:${bs.healthChecker.port}` })
+                                : null,
                             ]),
                             ...(bs.backends || []).map((bk) =>
                               h("div", { key: bk.name || bk.ipAddress, class: "font-mono text-[11px] text-slate-400" }, `${bk.ipAddress}:${bk.port}`)
@@ -1119,7 +1122,7 @@ export const NlbPanel = defineComponent({
                         onInput: (e) => (form.listenPort = Number(e.target.value)),
                       }),
                   }),
-                  h(UiField, { label: "TCP 健康检查端口", required: "", hint: "1-65535，不能为 0" }, {
+                  h(UiField, { label: "TCP 健康检查端口", required: "", hint: "默认 22(SSH)，须为已监听端口" }, {
                     default: () =>
                       h("input", {
                         type: "number",

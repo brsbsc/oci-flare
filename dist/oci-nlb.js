@@ -241,5 +241,17 @@ export function createNlbClient(clients, common) {
       });
       return { networkLoadBalancerHealth: data, opcRequestId };
     },
+    async updateHealthChecker({ networkLoadBalancerId, backendSetName, updateHealthCheckerDetails } = {}) {
+      const { data, opcWorkRequestId, opcRequestId } = await sendJson({
+        method: "PUT",
+        path: "/20200501/networkLoadBalancers/{networkLoadBalancerId}/backendSets/{backendSetName}/healthChecker",
+        pathParams: {
+          "{networkLoadBalancerId}": networkLoadBalancerId,
+          "{backendSetName}": backendSetName,
+        },
+        body: updateHealthCheckerDetails,
+      });
+      return { healthChecker: data, opcWorkRequestId, opcRequestId };
+    },
   };
 }

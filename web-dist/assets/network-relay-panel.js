@@ -151,7 +151,7 @@ export const RelayPanel = defineComponent({
       enableIpv6: false,
       protocol: "TCP_AND_UDP",
       listenPort: 0,
-      healthPort: 443,
+      healthPort: 22,
       failOpen: true,
     });
 
@@ -177,6 +177,12 @@ export const RelayPanel = defineComponent({
     const dnsTarget = ref(null);
     const dnsSubmitting = ref(false);
     const dnsForm = reactive({ record: "", proxied: false, ipVersion: "both" });
+
+    // 在线修改健康检查端口弹窗
+    const hcDlgOpen = ref(false);
+    const hcTarget = ref(null);
+    const hcPort = ref(22);
+    const hcSubmitting = ref(false);
 
     // 安全拆除确认弹窗
     const tdDlgOpen = ref(false);
@@ -365,7 +371,7 @@ export const RelayPanel = defineComponent({
       wizard.enableIpv6 = false;
       wizard.protocol = "TCP_AND_UDP";
       wizard.listenPort = 0;
-      wizard.healthPort = 443;
+      wizard.healthPort = 22;
       wizard.failOpen = true;
       wizardOpen.value = true;
       if (wizard.regionB) await loadInstancesForRegionB();
@@ -554,6 +560,33 @@ export const RelayPanel = defineComponent({
       }
     }
 
+    function openHealthPortDialog(r) {
+      hcTarget.value = r;
+      hcPort.value = Number(r.config?.healthPort) || 22;
+      hcDlgOpen.value = true;
+    }
+
+    async function submitHealthPort(e) {
+      if (e) e.preventDefault();
+      const port = Number(hcPort.value);
+      if (!hcTarget.value || !Number.isInteger(port) || port < 1 || port > 65535) {
+        toast("请输入 1-65535 之间的 TCP 健康检查端口", "error");
+        return;
+      }
+      hcSubmitting.value = true;
+      try {
+        const res = await networkApi.updateRelayHealthPort(props.cfgId, hcTarget.value.id, { healthPort: port });
+        const idx = relays.value.findIndex((x) => x.id === hcTarget.value.id);
+        if (idx >= 0 && res.item) relays.value[idx] = res.item;
+        hcDlgOpen.value = false;
+        toast(`已将健康检查端口更新为 TCP ${port}，约 20 秒后可刷新健康确认`, "success");
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        hcSubmitting.value = false;
+      }
+    }
+
     function openDnsDialog(r) {
       dnsTarget.value = r;
       dnsForm.record = r.dns?.record || "";
@@ -734,9 +767,12 @@ export const RelayPanel = defineComponent({
                       h("span", { class: "text-sm font-semibold text-white" }, r.name),
                       h(UiBadge, { tone: relayStatusTone(r.status) }, { default: () => relayStatusLabel(r.status) }),
                       h(UiBadge, { tone: "slate" }, { default: () => `${r.config.protocol || "TCP_AND_UDP"} : ${r.config.listenPort === 0 ? "全端口" : r.config.listenPort}` }),
+                      r.config.healthPort
+                        ? h(UiBadge, { tone: "slate" }, { default: () => `检测 TCP:${r.config.healthPort}` })
+                        : null,
                       r.config.enableIpv6 ? h(UiBadge, { tone: "violet" }, { default: () => "IPv4 + IPv6 双栈" }) : null,
                       r.live?.health?.status
-                        ? h(UiBadge, { tone: r.live.health.status === "OK" ? "green" : "amber" }, { default: () => `健康：${r.live.health.status}` })
+                        ? h(UiBadge, { tone: r.live.health.status === "OK" ? "green" : r.live.health.status === "CRITICAL" ? "red" : "amber" }, { default: () => `健康：${r.live.health.status}` })
                         : null,
                     ]),
                     h("div", { class: "flex flex-wrap items-center gap-1.5" }, [
@@ -745,6 +781,13 @@ export const RelayPanel = defineComponent({
                             UiButton,
                             { size: "sm", variant: "secondary", "aria-label": `刷新健康 ${r.name}`, onClick: () => onRefreshRelay(r) },
                             { default: () => "刷新健康" }
+                          )
+                        : null,
+                      r.status === "active"
+                        ? h(
+                            UiButton,
+                            { size: "sm", variant: "secondary", "aria-label": `修改健康检查端口 ${r.name}`, onClick: () => openHealthPortDialog(r) },
+                            { default: () => "改检测端口" }
                           )
                         : null,
                       r.status === "active"
@@ -828,6 +871,15 @@ export const RelayPanel = defineComponent({
 
                   // 进度条与消息
                   r.status !== "active" ? renderStepBar(r) : null,
+                  r.status === "active" && r.live?.health?.status === "CRITICAL"
+                    ? h("div", { class: "danger-confirm-box text-xs", role: "alert" }, [
+                        h(
+                          "div",
+                          null,
+                          `健康检查未通过（B 机 TCP ${r.config.healthPort || "-"} 未响应）：OCI NLB 在首次健康检查通过前不会转发任何流量（即便勾选 Fail Open）。请确认 B 机已开放该端口，或点击右上角「改检测端口」改为 SSH 22 等已监听 TCP 端口。`
+                        ),
+                      ])
+                    : null,
                   r.lastMessage ? h("div", { class: "text-xs text-slate-400" }, r.lastMessage) : null,
                   r.lastError ? h("div", { class: "text-xs text-rose-300", role: "alert" }, `错误：${r.lastError}`) : null,
                 ])
@@ -949,7 +1001,7 @@ export const RelayPanel = defineComponent({
                         onInput: (e) => (wizard.listenPort = Number(e.target.value)),
                       }),
                   }),
-                  h(UiField, { label: "TCP 健康检查端口", required: "", hint: "必填 B 机真实监听端口（1-65535，不能填 0）" }, {
+                  h(UiField, { label: "TCP 健康检查端口", required: "", hint: "必填 B 机已监听 TCP 端口（默认 22=SSH；首次探测通过后全端口转发才激活）" }, {
                     default: () =>
                       h("input", {
                         type: "number",
@@ -1253,6 +1305,46 @@ export const RelayPanel = defineComponent({
                     ]),
                   ])
                 : null,
+          }
+        ),
+
+        // 6. 在线修改入口 NLB 健康检查端口弹窗（保留当前公网 IP 原地修复）
+        h(
+          UiDialog,
+          {
+            modelValue: hcDlgOpen.value,
+            "onUpdate:modelValue": (v) => (hcDlgOpen.value = v),
+            title: `修改健康检查端口 · ${hcTarget.value?.name || ""}`,
+            description: "原地更新入口 NLB 后端组（IPv4/IPv6）的 TCP 健康检查端口，不会改变当前已分配的入口公网 IP。",
+            width: "max-w-md",
+          },
+          {
+            default: () =>
+              h("form", { class: "space-y-3", onSubmit: submitHealthPort }, [
+                h(
+                  UiField,
+                  {
+                    label: "B 区域实例已监听的 TCP 端口",
+                    required: "",
+                    hint: "OCI NLB 要求首次健康检查通过后才会激活转发；Linux 实例建议填 SSH 端口（默认 22）",
+                  },
+                  {
+                    default: () =>
+                      h("input", {
+                        type: "number",
+                        min: "1",
+                        max: "65535",
+                        class: "field font-mono text-xs",
+                        value: hcPort.value,
+                        onInput: (e) => (hcPort.value = Number(e.target.value)),
+                      }),
+                  }
+                ),
+                h("div", { class: "flex justify-end gap-2 pt-2" }, [
+                  h(UiButton, { type: "button", variant: "ghost", onClick: () => (hcDlgOpen.value = false) }, { default: () => "取消" }),
+                  h(UiButton, { type: "submit", variant: "primary", loading: hcSubmitting.value }, { default: () => "保存并更新 NLB" }),
+                ]),
+              ]),
           }
         ),
       ]);
