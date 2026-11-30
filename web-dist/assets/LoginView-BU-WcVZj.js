@@ -1,8 +1,8 @@
-import{p as createIcon,d as defineComponent,o as onMounted,S as onUnmounted,c as createElementBlock,a as createElementVNode,b as createVNode,u as unref,w as withModifiers,e as withDirectives,v as vModelText,f as createTextVNode,g as withCtx,F as Fragment,x as renderList,y as toDisplayString,z as createBlock,n as normalizeClass,h as createCommentVNode,r as ref,i as useRouter,j as useRoute,k as openBlock,l as api,s as setToken,t as toast,m as nextTick}from"./index-DwZEqr4A.js";
+import{p as createIcon,d as defineComponent,o as onMounted,S as onUnmounted,c as createElementBlock,a as createElementVNode,b as createVNode,u as unref,w as withModifiers,e as withDirectives,v as vModelText,f as createTextVNode,g as withCtx,F as Fragment,z as createBlock,n as normalizeClass,h as createCommentVNode,r as ref,i as useRouter,j as useRoute,k as openBlock,l as api,s as setToken,t as toast,m as nextTick}from"./index-DwZEqr4A.js";
 import{_ as UiButton}from"./UiButton.vue_vue_type_script_setup_true_lang-B6_iRLwp.js";
 import{C as CpuIcon}from"./cpu-DXhH09MM.js";
 import{K as KeyRoundIcon}from"./key-round-DrCfjuHl.js";
-import{STYLE_META,getStyle,getTheme,setStyle,toggleTheme,onThemeChange,applyPrefs}from"./theme-store.js";
+import{getTheme,toggleTheme,onThemeChange,applyPrefs}from"./theme-store.js";
 
 const SunIcon=createIcon({name:"sun",size:24,node:[["circle",{cx:"12",cy:"12",r:"4"}],["path",{d:"M12 2v2"}],["path",{d:"M12 20v2"}],["path",{d:"m4.93 4.93 1.41 1.41"}],["path",{d:"m17.66 17.66 1.41 1.41"}],["path",{d:"M2 12h2"}],["path",{d:"M20 12h2"}],["path",{d:"m6.34 17.66-1.41 1.41"}],["path",{d:"m19.07 4.93-1.41 1.41"}]]});
 const MoonIcon=createIcon({name:"moon",size:24,node:[["path",{d:"M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"}]]});
@@ -16,7 +16,6 @@ const se=defineComponent({
     const clientId=ref("");
     const googleLoading=ref(!1);
     const googleHost=ref(null);
-    const style=ref(getStyle());
     const theme=ref(getTheme());
     const router=useRouter();
     const route=useRoute();
@@ -69,7 +68,7 @@ const se=defineComponent({
     let unsub=null;
     onMounted(async()=>{
       applyPrefs();
-      unsub=onThemeChange(d=>{style.value=d.style;theme.value=d.theme});
+      unsub=onThemeChange(d=>{theme.value=d.theme});
       route.query.expired&&toast("登录已过期，请重新登录","error");
       try{
         const resp=await api.googleClientId();
@@ -92,15 +91,6 @@ const se=defineComponent({
 
     return()=>(openBlock(),createElementBlock("div",{class:"grid min-h-screen place-items-center px-4"},[
       createElementVNode("div",{class:"login-theme-bar"},[
-        createElementVNode("div",{class:"segmented-group",role:"group","aria-label":"切换风格主题"},[
-          (openBlock(),createElementBlock(Fragment,null,renderList(STYLE_META,item=>createElementVNode("button",{
-            key:item.id,
-            type:"button",
-            class:normalizeClass(["segmented-btn",style.value===item.id?"is-active":""]),
-            "aria-pressed":String(style.value===item.id),
-            onClick:()=>setStyle(item.id)
-          },toDisplayString(item.shortName),11,["aria-pressed","onClick"])),64))
-        ]),
         createElementVNode("button",{
           type:"button",
           class:"header-icon-btn panel",

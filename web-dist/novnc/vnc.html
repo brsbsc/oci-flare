@@ -1,14 +1,13 @@
 <!DOCTYPE html>
-<html lang="zh-CN" class="dark" data-style="precision">
+<html lang="zh-CN" class="dark">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark light">
     <title>Cloud Shell · noVNC</title>
     <script>
         try {
             var r = document.documentElement;
-            var st = localStorage.getItem("oci_mini_style");
-            r.dataset.style = st === "bento" || st === "cockpit" ? st : "precision";
             var th = localStorage.getItem("oci_mini_theme") === "light" ? "light" : "dark";
             r.classList.toggle("light", th === "light");
             r.classList.toggle("dark", th === "dark");
@@ -16,43 +15,19 @@
         } catch (e) {}
     </script>
     <style>
-        :root, html[data-style="precision"], html[data-style="precision"].dark {
+        :root, html.dark {
+            color-scheme: dark;
             --vnc-bg: #090D16; --vnc-bar: #111827; --vnc-btn: #182235; --vnc-btn-hover: #243247;
             --vnc-border: rgba(148,163,184,0.22); --vnc-fg: #F8FAFC; --vnc-muted: #94A3B8;
             --vnc-primary: #2563EB; --vnc-primary-border: #3B82F6; --vnc-on-primary: #FFFFFF;
             --vnc-danger: #DC2626; --vnc-danger-fg: #FEE2E2; --vnc-radius: 8px;
             --vnc-font: "IBM Plex Sans", system-ui, sans-serif; --vnc-mono: "JetBrains Mono", ui-monospace, monospace;
         }
-        html[data-style="precision"].light {
+        html.light {
+            color-scheme: light;
             --vnc-bg: #F8FAFC; --vnc-bar: #FFFFFF; --vnc-btn: #F1F5F9; --vnc-btn-hover: #E2E8F0;
             --vnc-border: #CBD5E1; --vnc-fg: #0F172A; --vnc-muted: #475569;
             --vnc-primary: #1D4ED8; --vnc-primary-border: #1E40AF; --vnc-on-primary: #FFFFFF;
-            --vnc-danger: #DC2626; --vnc-danger-fg: #FFFFFF;
-        }
-        html[data-style="bento"], html[data-style="bento"].dark {
-            --vnc-bg: #0C111D; --vnc-bar: #161F30; --vnc-btn: #1D2939; --vnc-btn-hover: #29384D;
-            --vnc-border: rgba(255,255,255,0.14); --vnc-fg: #F9FAFB; --vnc-muted: #98A2B3;
-            --vnc-primary: #2563EB; --vnc-primary-border: #3B82F6; --vnc-on-primary: #FFFFFF;
-            --vnc-danger: #DC2626; --vnc-danger-fg: #FEE2E2; --vnc-radius: 10px;
-            --vnc-font: "Plus Jakarta Sans", system-ui, sans-serif; --vnc-mono: "JetBrains Mono", ui-monospace, monospace;
-        }
-        html[data-style="bento"].light {
-            --vnc-bg: #F3F5F9; --vnc-bar: #FFFFFF; --vnc-btn: #F1F5F9; --vnc-btn-hover: #E2E8F0;
-            --vnc-border: #CBD5E1; --vnc-fg: #0F172A; --vnc-muted: #475569;
-            --vnc-primary: #2563EB; --vnc-primary-border: #1D4ED8; --vnc-on-primary: #FFFFFF;
-            --vnc-danger: #DC2626; --vnc-danger-fg: #FFFFFF;
-        }
-        html[data-style="cockpit"], html[data-style="cockpit"].dark {
-            --vnc-bg: #070B14; --vnc-bar: #10192B; --vnc-btn: #162238; --vnc-btn-hover: #1E2E4A;
-            --vnc-border: rgba(56,189,248,0.22); --vnc-fg: #F1F5F9; --vnc-muted: #94A3B8;
-            --vnc-primary: #22C55E; --vnc-primary-border: #4ADE80; --vnc-on-primary: #052E16;
-            --vnc-danger: #DC2626; --vnc-danger-fg: #FEE2E2; --vnc-radius: 6px;
-            --vnc-font: "Fira Sans", system-ui, sans-serif; --vnc-mono: "Fira Code", ui-monospace, monospace;
-        }
-        html[data-style="cockpit"].light {
-            --vnc-bg: #EFF3F8; --vnc-bar: #FFFFFF; --vnc-btn: #F1F5F9; --vnc-btn-hover: #DCE6F2;
-            --vnc-border: #CBD5E1; --vnc-fg: #0F172A; --vnc-muted: #475569;
-            --vnc-primary: #047857; --vnc-primary-border: #065F46; --vnc-on-primary: #FFFFFF;
             --vnc-danger: #DC2626; --vnc-danger-fg: #FFFFFF;
         }
 

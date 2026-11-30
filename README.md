@@ -30,7 +30,7 @@
 | **🚀 自动抢机与换 IP** | 基于 Workers Cron 定时执行免费/指定规格抢机，支持公网 IP 自动轮换（可按目标 CIDR 筛选，换 IP 后自动同步更新 **Cloudflare DNS** 记录），配套 WebSocket 实时日志流。 |
 | **📊 流量与成本洞察** | 内置 VNIC 出入站流量趋势图与 OCI Usage 账单费用统计（ECharts），直观掌握各租户资源消耗。 |
 | **🤖 Telegram 双向交互** | 无需额外部署中转服务，通过同一 Worker 处理 Webhook，在手机端即可查总览、账号测活、启停实例、换 IP 与管理任务。 |
-| **🎨 多主题现代控台** | 提供 **精密 / Bento / 驾驶舱** 3 套视觉风格 × 深浅双色（共 6 套主题），支持居中/宽屏布局切换、卡片/列表双视图及桌面端日志抽屉。 |
+| **🎨 现代运维控台** | 支持深浅双色模式、居中/宽屏布局切换、卡片/列表双视图及桌面端日志抽屉。 |
 
 ---
 
@@ -305,7 +305,7 @@ Allow group <你的组名> to inspect limits in tenancy
 │   ├── oci-nlb.js         # 零依赖轻量 OCI Network Load Balancer REST 客户端与 CIDR 校验工具
 │   ├── network-ext.js     # 通用路由表 / DRG & RPC / NLB / 区域订阅与跨区 NLB 组网状态机
 │   └── tg-bot.js          # Telegram Webhook 鉴权、会话编排与内联键盘模块
-├── web-dist/              # 前端静态资源（Vue 3、6 套多主题 Token 系统、ECharts、noVNC）
+├── web-dist/              # 前端静态资源（Vue 3、深浅双色 Token 系统、ECharts、noVNC）
 ├── scripts/
 │   └── cf-deploy.mjs      # Cloudflare 自动构建 D1 绑定注入脚本
 ├── migrations/            # D1 初始化 SQL（Worker 首次请求亦会自动幂等建表）

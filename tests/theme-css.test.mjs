@@ -17,37 +17,25 @@ test("index-BbaPobom.css has zero html.light patches and zero !important except 
   assert.match(css, /@keyframes spin/);
 });
 
-test("theme-system.css uses zero !important and defines all 6 theme x mode token palettes", () => {
+test("theme-system.css uses zero !important, keeps single precision dark/light palette, and drops bento/cockpit/popover styles", () => {
   const css = fs.readFileSync("web-dist/assets/theme-system.css", "utf8");
   assert.doesNotMatch(css, /!important/);
 
-  for (const selector of [
-    /html\[data-style="precision"\]/,
-    /html\[data-style="bento"\]/,
-    /html\[data-style="cockpit"\]/,
-    /html\[data-style="precision"\]\.light/,
-    /html\[data-style="bento"\]\.light/,
-    /html\[data-style="cockpit"\]\.light/,
-  ]) {
-    assert.match(css, selector);
+  assert.match(css, /:root,\s*html\.dark\s*\{[\s\S]*?color-scheme:\s*dark;/);
+  assert.match(css, /html\.light\s*\{[\s\S]*?color-scheme:\s*light;/);
+
+  for (const removed of [/data-style/, /bento/i, /cockpit/i, /\.theme-popover/, /\.theme-option/, /\.theme-swatches/, /\.theme-swatch-dot/]) {
+    assert.doesNotMatch(css, removed);
   }
 
   for (const tokenVal of [
     "#090D16",
     "#F8FAFC",
-    "#0C111D",
-    "#F3F5F9",
-    "#070B14",
-    "#EFF3F8",
     "#2563EB",
     "#1D4ED8",
-    "#22C55E",
-    "#047857",
     "1200px",
-    "1160px",
-    "1280px",
   ]) {
-    assert.ok(css.includes(tokenVal), `missing spec color/size value: ${tokenVal}`);
+    assert.ok(css.includes(tokenVal), `missing precision token value: ${tokenVal}`);
   }
 });
 
@@ -71,10 +59,6 @@ test("theme-system.css defines all semantic layout and component classes", () =>
     ".shell-header",
     ".shell-mobile-nav",
     ".brand-mark",
-    ".theme-popover",
-    ".theme-option",
-    ".theme-swatches",
-    ".theme-swatch-dot",
     ".segmented-group",
     ".segmented-btn",
     ".ui-btn",
@@ -149,13 +133,7 @@ test("theme-system.css meets WCAG AA contrast on solid danger/warning buttons an
 
   // Theme-aware warning button foreground (#0F172A on dark bright amber, #FFFFFF on light #B45309 -> 5.02:1)
   assert.match(css, /--color-warning-on:\s*#0F172A/i);
-  for (const style of ["precision", "bento", "cockpit"]) {
-    const lightBlockRe = new RegExp(
-      `html\\[data-style="${style}"\\]\\.light\\s*\\{[\\s\\S]*?--color-warning-on:\\s*#FFFFFF`,
-      "i"
-    );
-    assert.match(css, lightBlockRe, `missing light --color-warning-on: #FFFFFF for ${style}`);
-  }
+  assert.match(css, /html\.light\s*\{[\s\S]*?--color-warning-on:\s*#FFFFFF/i);
   assert.match(
     css,
     /\[role="alertdialog"\]\s+\.bg-amber-500\\\/90\s*\{[^}]*color:\s*var\(--color-warning-on\)/

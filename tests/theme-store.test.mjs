@@ -89,36 +89,36 @@ function makeMockDom(initialStorage = {}, throwing = false) {
   return { store, classes, events, documentElement };
 }
 
-test("theme-store falls back to defaults on empty, invalid, or throwing storage", async () => {
+test("theme-store falls back to defaults on empty, invalid, or throwing storage and drops multi-style switcher", async () => {
   const store = await import("../web-dist/assets/theme-store.js");
-  assert.deepEqual(store.VALID_STYLES, ["precision", "bento", "cockpit"]);
+  assert.equal(store.VALID_STYLES, undefined);
+  assert.equal(store.STYLE_META, undefined);
+  assert.equal(store.getStyle, undefined);
+  assert.equal(store.setStyle, undefined);
+  assert.equal(store.STORAGE_KEYS.style, undefined);
+
   assert.deepEqual(store.VALID_THEMES, ["dark", "light"]);
   assert.deepEqual(store.VALID_WIDTHS, ["boxed", "wide"]);
   assert.deepEqual(store.VALID_CFG_VIEWS, ["card", "list"]);
-  assert.equal(store.STYLE_META.length, 3);
-  assert.equal(store.STORAGE_KEYS.style, "oci_mini_style");
   assert.equal(store.STORAGE_KEYS.theme, "oci_mini_theme");
   assert.equal(store.STORAGE_KEYS.width, "oci_mini_width");
   assert.equal(store.STORAGE_KEYS.cfgView, "oci_mini_cfg_view");
   assert.equal(store.STORAGE_KEYS.sidebar, "oci_mini_sidebar");
 
   makeMockDom({
-    oci_mini_style: "neon-garbage",
     oci_mini_theme: "sepia",
     oci_mini_width: "ultra",
     oci_mini_cfg_view: "kanban",
   });
-  assert.equal(store.getStyle(), "precision");
   assert.equal(store.getTheme(), "dark");
   assert.equal(store.getWidth(), "boxed");
   assert.equal(store.getCfgView(), "card");
 
   makeMockDom({}, true);
-  assert.equal(store.getStyle(), "precision");
   assert.equal(store.getTheme(), "dark");
   assert.equal(store.getWidth(), "boxed");
   assert.equal(store.getCfgView(), "card");
-  assert.doesNotThrow(() => store.setStyle("bento"));
+  assert.doesNotThrow(() => store.setTheme("light"));
   assert.doesNotThrow(() => store.setCfgView("list"));
 });
 
@@ -129,20 +129,22 @@ test("applyPrefs mutates html attrs, classes, colorScheme, persists storage, and
   const received = [];
   const off = store.onThemeChange((d) => received.push(d));
 
-  const res1 = store.setStyle("cockpit");
-  assert.deepEqual(res1, { style: "cockpit", theme: "dark", width: "boxed" });
-  assert.equal(documentElement.dataset.style, "cockpit");
-  assert.equal(mem.get("oci_mini_style"), "cockpit");
+  const res1 = store.applyPrefs();
+  assert.deepEqual(res1, { theme: "dark", width: "boxed" });
+  assert.equal(documentElement.dataset.style, undefined);
+  assert.equal(mem.has("oci_mini_style"), false);
+  assert.equal(documentElement.dataset.width, "boxed");
+  assert.equal(documentElement.style.colorScheme, "dark");
 
   const res2 = store.toggleTheme();
-  assert.deepEqual(res2, { style: "cockpit", theme: "light", width: "boxed" });
+  assert.deepEqual(res2, { theme: "light", width: "boxed" });
   assert.equal(classes.has("light"), true);
   assert.equal(classes.has("dark"), false);
   assert.equal(documentElement.style.colorScheme, "light");
   assert.equal(mem.get("oci_mini_theme"), "light");
 
   const res3 = store.toggleWidth();
-  assert.deepEqual(res3, { style: "cockpit", theme: "light", width: "wide" });
+  assert.deepEqual(res3, { theme: "light", width: "wide" });
   assert.equal(documentElement.dataset.width, "wide");
   assert.equal(mem.get("oci_mini_width"), "wide");
 
@@ -152,7 +154,7 @@ test("applyPrefs mutates html attrs, classes, colorScheme, persists storage, and
   assert.deepEqual(received[2], res3);
 
   off();
-  store.setStyle("bento");
+  store.toggleTheme();
   assert.equal(received.length, 3);
 });
 
@@ -176,13 +178,15 @@ test("getChartTheme reads computed CSS tokens cleanly", async () => {
   assert.equal(ct.series[0], "#3B82F6");
 });
 
-test("index.html loads theme-system.css, ui-enhance.js, and sets data-style/data-width/theme synchronously before #app", () => {
+test("index.html loads theme-system.css, ui-enhance.js, declares color-scheme, and sets data-width/theme synchronously before #app without data-style", () => {
   const html = fs.readFileSync("web-dist/index.html", "utf8");
-  assert.match(html, /\/assets\/theme-system\.css\?v=20261125/);
+  assert.match(html, /<meta\s+name="color-scheme"\s+content="dark light"\s*\/?>/);
+  assert.match(html, /\/assets\/theme-system\.css\?v=20261130/);
   assert.match(html, /\/assets\/ui-enhance\.js\?v=20261125/);
-  assert.match(html, /oci_mini_style/);
+  assert.doesNotMatch(html, /oci_mini_style/);
+  assert.doesNotMatch(html, /data-style/);
   assert.match(html, /oci_mini_width/);
-  assert.match(html, /data-style/);
+  assert.match(html, /oci_mini_theme/);
   assert.match(html, /data-width/);
-  assert.ok(html.indexOf("oci_mini_style") < html.indexOf('<div id="app">'));
+  assert.ok(html.indexOf("oci_mini_theme") < html.indexOf('<div id="app">'));
 });

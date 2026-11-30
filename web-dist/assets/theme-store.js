@@ -1,48 +1,13 @@
 export const STORAGE_KEYS = Object.freeze({
-  style: "oci_mini_style",
   theme: "oci_mini_theme",
   width: "oci_mini_width",
   cfgView: "oci_mini_cfg_view",
   sidebar: "oci_mini_sidebar",
 });
 
-export const VALID_STYLES = Object.freeze(["precision", "bento", "cockpit"]);
 export const VALID_THEMES = Object.freeze(["dark", "light"]);
 export const VALID_WIDTHS = Object.freeze(["boxed", "wide"]);
 export const VALID_CFG_VIEWS = Object.freeze(["card", "list"]);
-
-export const STYLE_META = Object.freeze([
-  {
-    id: "precision",
-    name: "精密云控台",
-    shortName: "精密",
-    desc: "Linear / Vercel 极简精密 · 1px 清晰层级",
-    swatches: {
-      dark: ["#090D16", "#111827", "#2563EB"],
-      light: ["#F8FAFC", "#FFFFFF", "#1D4ED8"],
-    },
-  },
-  {
-    id: "bento",
-    name: "Bento 工作台",
-    shortName: "Bento",
-    desc: "Cloudflare / Apple 模块卡片 · 柔和透气",
-    swatches: {
-      dark: ["#0C111D", "#161F30", "#FB923C"],
-      light: ["#F3F5F9", "#FFFFFF", "#2563EB"],
-    },
-  },
-  {
-    id: "cockpit",
-    name: "Ops 驾驶舱",
-    shortName: "驾驶舱",
-    desc: "高密度终端风格 · 绿光状态遥测",
-    swatches: {
-      dark: ["#070B14", "#10192B", "#22C55E"],
-      light: ["#EFF3F8", "#FFFFFF", "#047857"],
-    },
-  },
-]);
 
 function readStorage(key) {
   try {
@@ -64,10 +29,6 @@ function pickValid(value, allowed, fallback) {
   return allowed.includes(value) ? value : fallback;
 }
 
-export function getStyle() {
-  return pickValid(readStorage(STORAGE_KEYS.style), VALID_STYLES, "precision");
-}
-
 export function getTheme() {
   return pickValid(readStorage(STORAGE_KEYS.theme), VALID_THEMES, "dark");
 }
@@ -81,11 +42,6 @@ export function getCfgView() {
 }
 
 export function applyPrefs(partial = {}) {
-  const style = pickValid(
-    partial.style !== undefined ? partial.style : getStyle(),
-    VALID_STYLES,
-    "precision"
-  );
   const theme = pickValid(
     partial.theme !== undefined ? partial.theme : getTheme(),
     VALID_THEMES,
@@ -97,30 +53,24 @@ export function applyPrefs(partial = {}) {
     "boxed"
   );
 
-  writeStorage(STORAGE_KEYS.style, style);
   writeStorage(STORAGE_KEYS.theme, theme);
   writeStorage(STORAGE_KEYS.width, width);
 
   if (typeof document !== "undefined" && document.documentElement) {
     const el = document.documentElement;
-    el.dataset.style = style;
     el.dataset.width = width;
     el.classList.toggle("light", theme === "light");
     el.classList.toggle("dark", theme === "dark");
     el.style.colorScheme = theme;
   }
 
-  const detail = { style, theme, width };
+  const detail = { theme, width };
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     try {
       window.dispatchEvent(new CustomEvent("oci-theme-change", { detail }));
     } catch {}
   }
   return detail;
-}
-
-export function setStyle(style) {
-  return applyPrefs({ style });
 }
 
 export function setTheme(theme) {
@@ -150,7 +100,7 @@ export function onThemeChange(callback) {
     return () => {};
   }
   const handler = (event) => {
-    callback(event?.detail || { style: getStyle(), theme: getTheme(), width: getWidth() });
+    callback(event?.detail || { theme: getTheme(), width: getWidth() });
   };
   window.addEventListener("oci-theme-change", handler);
   return () => window.removeEventListener("oci-theme-change", handler);

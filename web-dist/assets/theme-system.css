@@ -1,15 +1,15 @@
 /* ==========================================================================
-   OCI Flare — Multi-Theme Design System (Pure CSS Cascade)
-   3 Switchable Styles (precision | bento | cockpit) x 2 Modes (dark | light)
+   OCI Flare — Design System (Pure CSS Cascade)
+   Precision Console Theme x 2 Modes (dark | light)
    Uses CSS Cascade Layers precedence over Tailwind v4 @layer utilities.
    ========================================================================== */
 
 /* --------------------------------------------------------------------------
-   1. Theme Tokens — Precision (Linear / Vercel) [Default]
+   1. Theme Tokens — Precision (Linear / Vercel)
    -------------------------------------------------------------------------- */
 :root,
-html[data-style="precision"],
-html[data-style="precision"].dark {
+html.dark {
+  color-scheme: dark;
   --shell-max-w: 1200px;
   --font-ui: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-code: "JetBrains Mono", ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas, monospace;
@@ -76,8 +76,6 @@ html[data-style="precision"].dark {
   --btn-disabled-border: rgba(148, 163, 184, 0.14);
   --focus-ring: rgba(59, 130, 246, 0.72);
 
-  --page-bg-pattern: none;
-  --card-hover-transform: none;
   --check-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.5 8.2L6.6 11.3L12.6 4.8' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   --chart-grid: rgba(148, 163, 184, 0.12);
@@ -91,7 +89,8 @@ html[data-style="precision"].dark {
   --chart-8: #2DD4BF;
 }
 
-html[data-style="precision"].light {
+html.light {
+  color-scheme: light;
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow-popover: 0 16px 36px -12px rgba(15, 23, 42, 0.18);
 
@@ -164,331 +163,7 @@ html[data-style="precision"].light {
 }
 
 /* --------------------------------------------------------------------------
-   2. Theme Tokens — Bento (Cloudflare / Apple Modular Workbench)
-   -------------------------------------------------------------------------- */
-html[data-style="bento"],
-html[data-style="bento"].dark {
-  --shell-max-w: 1160px;
-  --font-ui: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-code: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --radius-card: 16px;
-  --radius-control: 10px;
-  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.25), 0 12px 28px -18px rgba(0, 0, 0, 0.55);
-  --shadow-popover: 0 20px 44px -12px rgba(0, 0, 0, 0.68);
-
-  --bg-page: #0C111D;
-  --bg-sidebar: #101828;
-  --bg-header: rgba(12, 17, 29, 0.86);
-  --surface: #161F30;
-  --surface-2: #1D2939;
-  --surface-hover: #243247;
-  --bg-input: #0E1525;
-  --backdrop: rgba(6, 10, 20, 0.72);
-
-  --border: rgba(255, 255, 255, 0.10);
-  --border-strong: rgba(255, 255, 255, 0.18);
-
-  --text-primary: #F9FAFB;
-  --text-secondary: #D0D5DD;
-  --text-muted: #98A2B3;
-
-  --color-primary: #2563EB;
-  --color-primary-hover: #3B82F6;
-  --color-on-primary: #FFFFFF;
-  --color-primary-soft: rgba(251, 146, 60, 0.14);
-  --color-primary-ring: rgba(251, 146, 60, 0.36);
-  --color-accent: #FB923C;
-
-  --color-success: #34D399;
-  --color-warning: #FBBF24;
-  --color-warning-on: #0F172A;
-  --color-danger: #F87171;
-
-  --tone-sky-bg: rgba(59, 130, 246, 0.16);
-  --tone-sky-fg: #93C5FD;
-  --tone-sky-ring: rgba(96, 165, 250, 0.32);
-
-  --tone-green-bg: rgba(52, 211, 153, 0.14);
-  --tone-green-fg: #6EE7B7;
-  --tone-green-ring: rgba(52, 211, 153, 0.30);
-
-  --tone-amber-bg: rgba(251, 146, 60, 0.16);
-  --tone-amber-fg: #FDBA74;
-  --tone-amber-ring: rgba(251, 146, 60, 0.32);
-
-  --tone-red-bg: rgba(248, 113, 113, 0.16);
-  --tone-red-fg: #FCA5A5;
-  --tone-red-ring: rgba(248, 113, 113, 0.34);
-
-  --tone-violet-bg: rgba(167, 139, 250, 0.16);
-  --tone-violet-fg: #DDD6FE;
-  --tone-violet-ring: rgba(167, 139, 250, 0.32);
-
-  --tone-slate-bg: rgba(152, 162, 179, 0.14);
-  --tone-slate-fg: #D0D5DD;
-  --tone-slate-ring: rgba(152, 162, 179, 0.24);
-
-  --btn-disabled-bg: #1D2939;
-  --btn-disabled-fg: #667085;
-  --btn-disabled-border: rgba(255, 255, 255, 0.08);
-  --focus-ring: rgba(251, 146, 60, 0.65);
-
-  --page-bg-pattern: radial-gradient(50% 35% at 15% 0%, rgba(37, 99, 235, 0.10), transparent 70%),
-                     radial-gradient(45% 30% at 88% 0%, rgba(251, 146, 60, 0.07), transparent 70%);
-  --card-hover-transform: translateY(-1px);
-
-  --chart-grid: rgba(255, 255, 255, 0.08);
-  --chart-1: #3B82F6;
-  --chart-2: #FB923C;
-  --chart-3: #34D399;
-  --chart-4: #A78BFA;
-  --chart-5: #F472B6;
-  --chart-6: #38BDF8;
-  --chart-7: #FBBF24;
-  --chart-8: #2DD4BF;
-}
-
-html[data-style="bento"].light {
-  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 8px 24px -14px rgba(15, 23, 42, 0.12);
-  --shadow-popover: 0 18px 40px -12px rgba(15, 23, 42, 0.18);
-
-  --bg-page: #F3F5F9;
-  --bg-sidebar: #FFFFFF;
-  --bg-header: rgba(243, 245, 249, 0.88);
-  --surface: #FFFFFF;
-  --surface-2: #F8FAFC;
-  --surface-hover: #EEF2F7;
-  --bg-input: #FFFFFF;
-  --backdrop: rgba(15, 23, 42, 0.38);
-
-  --border: #E2E8F0;
-  --border-strong: #CBD5E1;
-
-  --text-primary: #0F172A;
-  --text-secondary: #334155;
-  --text-muted: #475569;
-
-  --color-primary: #2563EB;
-  --color-primary-hover: #1D4ED8;
-  --color-on-primary: #FFFFFF;
-  --color-primary-soft: rgba(234, 88, 12, 0.10);
-  --color-primary-ring: rgba(194, 65, 12, 0.28);
-  --color-accent: #C2410C;
-
-  --color-success: #047857;
-  --color-warning: #B45309;
-  --color-warning-on: #FFFFFF;
-  --color-danger: #DC2626;
-
-  --tone-sky-bg: #EFF6FF;
-  --tone-sky-fg: #1D4ED8;
-  --tone-sky-ring: #BFDBFE;
-
-  --tone-green-bg: #ECFDF5;
-  --tone-green-fg: #047857;
-  --tone-green-ring: #A7F3D0;
-
-  --tone-amber-bg: #FFF7ED;
-  --tone-amber-fg: #C2410C;
-  --tone-amber-ring: #FED7AA;
-
-  --tone-red-bg: #FEF2F2;
-  --tone-red-fg: #B91C1C;
-  --tone-red-ring: #FECACA;
-
-  --tone-violet-bg: #F5F3FF;
-  --tone-violet-fg: #6D28D9;
-  --tone-violet-ring: #DDD6FE;
-
-  --tone-slate-bg: #F1F5F9;
-  --tone-slate-fg: #334155;
-  --tone-slate-ring: #CBD5E1;
-
-  --btn-disabled-bg: #E2E8F0;
-  --btn-disabled-fg: #64748B;
-  --btn-disabled-border: #CBD5E1;
-  --focus-ring: rgba(37, 99, 235, 0.55);
-
-  --page-bg-pattern: radial-gradient(48% 30% at 12% 0%, rgba(37, 99, 235, 0.05), transparent 68%),
-                     radial-gradient(40% 28% at 88% 0%, rgba(234, 88, 12, 0.04), transparent 68%);
-  --card-hover-transform: translateY(-1px);
-
-  --chart-grid: rgba(15, 23, 42, 0.07);
-  --chart-1: #2563EB;
-  --chart-2: #EA580C;
-  --chart-3: #047857;
-  --chart-4: #7C3AED;
-  --chart-5: #DB2777;
-  --chart-6: #0284C7;
-  --chart-7: #D97706;
-  --chart-8: #0D9488;
-}
-
-/* --------------------------------------------------------------------------
-   3. Theme Tokens — Cockpit (Ops Terminal Telemetry)
-   -------------------------------------------------------------------------- */
-html[data-style="cockpit"],
-html[data-style="cockpit"].dark {
-  --shell-max-w: 1280px;
-  --font-ui: "Fira Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-code: "Fira Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --radius-card: 8px;
-  --radius-control: 6px;
-  --shadow-card: 0 2px 10px -4px rgba(0, 0, 0, 0.45);
-  --shadow-popover: 0 18px 42px -12px rgba(0, 0, 0, 0.78);
-
-  --bg-page: #070B14;
-  --bg-sidebar: #0B1220;
-  --bg-header: rgba(7, 11, 20, 0.90);
-  --surface: #10192B;
-  --surface-2: #162238;
-  --surface-hover: #1D2C47;
-  --bg-input: #080E1A;
-  --backdrop: rgba(2, 6, 16, 0.78);
-
-  --border: rgba(56, 189, 248, 0.16);
-  --border-strong: rgba(34, 197, 94, 0.35);
-
-  --text-primary: #F1F5F9;
-  --text-secondary: #CBD5E1;
-  --text-muted: #94A3B8;
-
-  --color-primary: #22C55E;
-  --color-primary-hover: #4ADE80;
-  --color-on-primary: #052E16;
-  --color-primary-soft: rgba(34, 197, 94, 0.15);
-  --color-primary-ring: rgba(34, 197, 94, 0.38);
-  --color-accent: #38BDF8;
-
-  --color-success: #22C55E;
-  --color-warning: #F59E0B;
-  --color-warning-on: #0F172A;
-  --color-danger: #EF4444;
-  --color-danger-solid: #DC2626;
-
-  --tone-sky-bg: rgba(56, 189, 248, 0.14);
-  --tone-sky-fg: #7DD3FC;
-  --tone-sky-ring: rgba(56, 189, 248, 0.32);
-
-  --tone-green-bg: rgba(34, 197, 94, 0.15);
-  --tone-green-fg: #4ADE80;
-  --tone-green-ring: rgba(34, 197, 94, 0.34);
-
-  --tone-amber-bg: rgba(245, 158, 11, 0.15);
-  --tone-amber-fg: #FCD34D;
-  --tone-amber-ring: rgba(245, 158, 11, 0.32);
-
-  --tone-red-bg: rgba(239, 68, 68, 0.16);
-  --tone-red-fg: #FCA5A5;
-  --tone-red-ring: rgba(239, 68, 68, 0.34);
-
-  --tone-violet-bg: rgba(139, 92, 246, 0.15);
-  --tone-violet-fg: #C4B5FD;
-  --tone-violet-ring: rgba(139, 92, 246, 0.30);
-
-  --tone-slate-bg: rgba(148, 163, 184, 0.12);
-  --tone-slate-fg: #CBD5E1;
-  --tone-slate-ring: rgba(148, 163, 184, 0.24);
-
-  --btn-disabled-bg: #162238;
-  --btn-disabled-fg: #64748B;
-  --btn-disabled-border: rgba(56, 189, 248, 0.12);
-  --focus-ring: rgba(34, 197, 94, 0.72);
-
-  --page-bg-pattern: linear-gradient(rgba(56, 189, 248, 0.03) 1px, transparent 1px),
-                     linear-gradient(90deg, rgba(56, 189, 248, 0.03) 1px, transparent 1px);
-  --card-hover-transform: none;
-  --check-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.5 8.2L6.6 11.3L12.6 4.8' stroke='%23052E16' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-
-  --chart-grid: rgba(56, 189, 248, 0.10);
-  --chart-1: #22C55E;
-  --chart-2: #38BDF8;
-  --chart-3: #F59E0B;
-  --chart-4: #A78BFA;
-  --chart-5: #FB7185;
-  --chart-6: #2DD4BF;
-  --chart-7: #FB923C;
-  --chart-8: #60A5FA;
-}
-
-html[data-style="cockpit"].light {
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --shadow-popover: 0 16px 36px -12px rgba(15, 23, 42, 0.20);
-
-  --bg-page: #EFF3F8;
-  --bg-sidebar: #E5ECF4;
-  --bg-header: rgba(239, 243, 248, 0.92);
-  --surface: #FFFFFF;
-  --surface-2: #F4F7FB;
-  --surface-hover: #E7EEF7;
-  --bg-input: #FFFFFF;
-  --backdrop: rgba(15, 23, 42, 0.45);
-
-  --border: #CBD5E1;
-  --border-strong: #94A3B8;
-
-  --text-primary: #0F172A;
-  --text-secondary: #334155;
-  --text-muted: #475569;
-
-  --color-primary: #047857;
-  --color-primary-hover: #065F46;
-  --color-on-primary: #FFFFFF;
-  --color-primary-soft: rgba(4, 120, 87, 0.10);
-  --color-primary-ring: rgba(4, 120, 87, 0.30);
-  --color-accent: #0369A1;
-
-  --color-success: #047857;
-  --color-warning: #B45309;
-  --color-warning-on: #FFFFFF;
-  --color-danger: #DC2626;
-
-  --tone-sky-bg: #E0F2FE;
-  --tone-sky-fg: #0369A1;
-  --tone-sky-ring: #BAE6FD;
-
-  --tone-green-bg: #ECFDF5;
-  --tone-green-fg: #047857;
-  --tone-green-ring: #A7F3D0;
-
-  --tone-amber-bg: #FFFBEB;
-  --tone-amber-fg: #B45309;
-  --tone-amber-ring: #FDE68A;
-
-  --tone-red-bg: #FEF2F2;
-  --tone-red-fg: #B91C1C;
-  --tone-red-ring: #FECACA;
-
-  --tone-violet-bg: #F5F3FF;
-  --tone-violet-fg: #6D28D9;
-  --tone-violet-ring: #DDD6FE;
-
-  --tone-slate-bg: #E2E8F0;
-  --tone-slate-fg: #334155;
-  --tone-slate-ring: #CBD5E1;
-
-  --btn-disabled-bg: #DCE4EE;
-  --btn-disabled-fg: #64748B;
-  --btn-disabled-border: #CBD5E1;
-  --focus-ring: rgba(4, 120, 87, 0.55);
-
-  --page-bg-pattern: linear-gradient(rgba(15, 23, 42, 0.03) 1px, transparent 1px),
-                     linear-gradient(90deg, rgba(15, 23, 42, 0.03) 1px, transparent 1px);
-  --check-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.5 8.2L6.6 11.3L12.6 4.8' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-
-  --chart-grid: rgba(15, 23, 42, 0.08);
-  --chart-1: #047857;
-  --chart-2: #0369A1;
-  --chart-3: #B45309;
-  --chart-4: #7C3AED;
-  --chart-5: #DC2626;
-  --chart-6: #0D9488;
-  --chart-7: #EA580C;
-  --chart-8: #1D4ED8;
-}
-
-/* --------------------------------------------------------------------------
-   4. Base Typography, Page Canvas, Panel, Field, Custom Checkbox, A11y Focus
+   2. Base Typography, Page Canvas, Panel, Field, Custom Checkbox, A11y Focus
    -------------------------------------------------------------------------- */
 html,
 body {
@@ -507,11 +182,6 @@ samp,
 
 .aurora {
   background-color: var(--bg-page);
-  background-image: var(--page-bg-pattern);
-}
-
-html[data-style="cockpit"] .aurora {
-  background-size: 28px 28px;
 }
 
 @layer components {
@@ -572,12 +242,6 @@ html[data-style="cockpit"] .aurora {
     background-color: var(--surface-hover);
     color: var(--text-primary);
     border-color: var(--border);
-  }
-
-  .header-icon-btn.is-open {
-    background-color: var(--color-primary-soft);
-    color: var(--text-primary);
-    border-color: var(--color-primary-ring);
   }
 
   .ui-btn {
@@ -844,8 +508,8 @@ textarea:focus-visible,
 }
 
 /* --------------------------------------------------------------------------
-   5. Pure Cascade Layer Bridge over Tailwind v4 @layer utilities
-      Covers all untouched resource chunks & secondary dialogs across 6 modes.
+   3. Pure Cascade Layer Bridge over Tailwind v4 @layer utilities
+      Covers all untouched resource chunks & secondary dialogs across dark/light.
       Exemptions: bare .bg-white (QR code), .log-panel, .brand-mark, primary CTA.
    -------------------------------------------------------------------------- */
 .text-white {
@@ -1116,7 +780,7 @@ textarea:focus-visible,
 }
 
 /* --------------------------------------------------------------------------
-   7. Shell, Centered Container, Width Toggle, Brand Mark & Theme Popover
+   4. Shell, Centered Container, Width Toggle, Brand Mark & Segmented Controls
    -------------------------------------------------------------------------- */
 .shell-sidebar {
   background-color: var(--bg-sidebar);
@@ -1187,96 +851,7 @@ html[data-width="wide"] .shell-header-inner {
   color: var(--text-primary);
 }
 
-/* Floating Theme Switcher Popover */
-.theme-popover-anchor {
-  position: relative;
-}
-
-.theme-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 60;
-  width: min(300px, calc(100vw - 24px));
-  padding: 0.75rem;
-  background-color: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow-popover);
-}
-
-@media (max-width: 640px) {
-  .theme-popover {
-    position: fixed;
-    top: 58px;
-    right: 12px;
-    left: auto;
-    width: min(310px, calc(100vw - 24px));
-  }
-}
-
-.theme-popover-title {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  margin-bottom: 0.5rem;
-}
-
-.theme-option-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-}
-
-.theme-option {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  width: 100%;
-  padding: 0.5rem 0.625rem;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
-  background-color: var(--surface-2);
-  text-align: left;
-  transition: border-color 150ms ease, background-color 150ms ease;
-}
-
-.theme-option:hover {
-  border-color: var(--border-strong);
-  background-color: var(--surface-hover);
-}
-
-.theme-option.is-active {
-  border-color: var(--color-primary);
-  background-color: var(--color-primary-soft);
-}
-
-.theme-swatches {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-}
-
-.theme-swatch-dot {
-  width: 11px;
-  height: 11px;
-  border-radius: 9999px;
-  border: 1px solid rgba(128, 128, 128, 0.35);
-}
-
-.theme-popover-footer {
-  margin-top: 0.625rem;
-  padding-top: 0.625rem;
-  border-top: 1px solid var(--border);
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.5rem;
-}
-
-/* Segmented Control (Card/List, Dark/Light, Boxed/Wide) */
+/* Segmented Control (Card/List) */
 .segmented-group {
   display: inline-flex;
   align-items: center;
@@ -1375,12 +950,11 @@ html[data-width="wide"] .shell-header-inner {
   flex-direction: column;
   gap: 0.85rem;
   padding: 1rem;
-  transition: border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .cfg-card:hover {
   border-color: var(--border-strong);
-  transform: var(--card-hover-transform);
 }
 
 .cfg-card.is-selected {
@@ -1883,7 +1457,7 @@ html[data-width="wide"] .shell-header-inner {
 }
 
 /* --------------------------------------------------------------------------
-   9. Reduced Motion Respect
+   6. Reduced Motion Respect
    -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -1893,8 +1467,5 @@ html[data-width="wide"] .shell-header-inner {
     animation-iteration-count: 1;
     transition-duration: 0.01ms;
     scroll-behavior: auto;
-  }
-  .cfg-card:hover {
-    transform: none;
   }
 }

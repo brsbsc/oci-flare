@@ -4,17 +4,15 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { buildDeployConfig } from "../scripts/cf-deploy.mjs";
 
-test("novnc/vnc.html syncs oci_mini_style and oci_mini_theme across all 6 modes and keeps #screen #000 + RFB logic", () => {
+test("novnc/vnc.html syncs oci_mini_theme across dark/light without multi-style switching and keeps #screen #000 + RFB logic", () => {
   const html = fs.readFileSync("web-dist/novnc/vnc.html", "utf8");
-  assert.match(html, /oci_mini_style/);
+  assert.match(html, /<meta\s+name="color-scheme"\s+content="dark light"\s*\/?>/);
   assert.match(html, /oci_mini_theme/);
-  assert.match(html, /data-style/);
-  assert.match(html, /html\[data-style="precision"\]/);
-  assert.match(html, /html\[data-style="bento"\]/);
-  assert.match(html, /html\[data-style="cockpit"\]/);
-  assert.match(html, /html\[data-style="precision"\]\.light/);
-  assert.match(html, /html\[data-style="bento"\]\.light/);
-  assert.match(html, /html\[data-style="cockpit"\]\.light/);
+  assert.match(html, /:root,\s*html\.dark\s*\{[\s\S]*?color-scheme:\s*dark;/);
+  assert.match(html, /html\.light\s*\{[\s\S]*?color-scheme:\s*light;/);
+  for (const removed of [/oci_mini_style/, /data-style/, /bento/i, /cockpit/i]) {
+    assert.doesNotMatch(html, removed);
+  }
   assert.match(html, /#screen\s*\{[^}]*background:\s*#000/);
   assert.match(html, /#bar\s*\{[^}]*z-index:\s*35/);
   assert.match(html, /import RFB from '\.\/core\/rfb\.js'/);
