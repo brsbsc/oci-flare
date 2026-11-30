@@ -139,6 +139,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    - **方式 A（当前管理员账号，个人自用最快）**：点击右上角 **概要信息（Profile）头像** → 点击 **我的概要信息（My Profile）** 或 **用户设置（User settings）** → 切换到 **令牌和密钥（Tokens and keys）** 标签页（旧版界面在左下角 **资源 / Resources → API 密钥 / API Keys**）。
    - **方式 B（独立 IAM 子账号，最小权限推荐）**：点击左上角导航菜单 → **身份和安全（Identity & Security）→ 域（Domains）→ Default**（或你使用的身份域）→ **用户（Users）**，新建或点进目标用户 → 打开 **API 密钥（API keys）**。创建后请务必按 [OCI 最小 IAM 权限策略](#oci-最小-iam-权限策略) 为其所属用户组授权。
 
+> [!IMPORTANT]
+> **老租户（同时存在 `OracleIdentityCloudService` 与 `Default` 两个域）特别注意**：如果你计划使用**订阅新区域**或**跨区域 NLB 中转**功能，建议通过 **方式 B** 进入 **`Default`（免费）域 → 用户管理**，选用不带 `oracleidentitycloudservice/` 前缀的 `Administrators` 管理员用户生成 API Key。OCI 仅会自动将 `Default` 域免费复制到新订阅区域；迁移自旧 IDCS 的 `OracleIdentityCloudService` 域不会自动跨区复制，使用其 API Key 访问新订阅区域会持续报 `401`。请勿删除原有的 `oracleidentitycloudservice/...` 用户（日常控制台 SSO 登录仍依赖它）。
+
 ### 第二步：生成密钥对并下载 `.pem` 私钥
 
 1. 在 **API 密钥（API keys）** 区域点击 **添加 API 密钥（Add API key）**。
@@ -270,6 +273,32 @@ Allow group <你的组名> to inspect limits in tenancy
 - **误填了公钥或格式不完整**：必须填入下载的 **私钥（`.pem`）**，内容须完整保留 `-----BEGIN PRIVATE KEY-----`（或 `-----BEGIN RSA PRIVATE KEY-----`）及 `-----END ... PRIVATE KEY-----` 首尾行；误传公钥文件会直接报格式错误。
 - **指纹与私钥不匹配**：若曾在控制台删除旧密钥重新生成，请核对粘贴的 `fingerprint` 与当前 `.pem` 私钥属于同一条记录。
 - **IAM 子账号缺少权限**：使用非管理员子账号时，请先按 [OCI 最小 IAM 权限策略](#oci-最小-iam-权限策略) 为所属用户组配置策略。
+
+</details>
+
+<details>
+<summary><b>订阅新区域或一键跨区中转时，持续报错 <code>401 The required information to complete authentication was not provided or was incorrect.</code>？</b></summary>
+
+主区域一切正常但发往新订阅区域报 401，主要有以下两种原因：
+
+1. **新订阅区域尚在 IAM 同步窗口内（< 15 分钟）**：OCI 在订阅新区域后通常很快显示 `READY`，但主区域 API Key 复制到新区域控制面一般需 **5–15 分钟**。无需拆除重建，稍等几分钟在失败卡片点击 **「断点重试」** 即可继续。
+2. **超过 15 分钟仍持续 401（2021–2023 老租户高发：使用了非默认 IDCS 域用户）**：
+   - 在 OCI Flare 租户页若看到两个用户（例如 `oracleidentitycloudservice/xxx@example.com` 与 `xxx@example.com`），且配置绑定的是带 `oracleidentitycloudservice/` 前缀的用户，则该用户属于迁移自旧 IDCS 的非默认域，**不会自动复制到新订阅区域**。
+   - **推荐解法（100% 免费）**：登录 OCI 控制台并切回主区域 → 左上角菜单 **身份和安全 → 域（Domains）** → 点进域类型为 **免费** 的 **`Default`** 域 → 顶部 **用户管理** → 点进不带 `oracleidentitycloudservice/` 前缀的管理员用户（确认在 `Administrators` 组）→ 生成新 API 密钥对并替换到 OCI Flare 对应账号配置中（保留原有 IDCS 用户切勿删除），保存后点击 **「断点重试」** 即可。
+   - **备选解法**：在 `OracleIdentityCloudService` 域的「区域管理」中查看是否允许免费为新区域开启 **启用复制（Enable replication）**（若提示需升级付费域类型，请勿升级，改用上面的 `Default` 域方案）。
+
+</details>
+
+<details>
+<summary><b>跨区中转建好后，<code>ping</code> / <code>tcping</code> 入口公网 IP 不通或健康检查显示 <code>CRITICAL</code>？</b></summary>
+
+请勿直接反复更换入口 IP，先按以下三点排查：
+
+- **OCI 公网 NLB 不支持 ICMP（`ping` 必然全红超时）**：Oracle 仅在启用源/目的保留的专用 NLB 支持 ICMP。测连通性请使用 **`tcping`** 指向落地机上实际监听的 **TCP 端口**（如代理 TCP 端口、Web 端口；纯 UDP 协议如 Hysteria2 无法通过 `tcping` 检测）。
+- **落地机系统防火墙未放行端口**：面板会自动放行两端 OCI 安全列表，但落地机内部的 `ufw` / `iptables` / `firewalld` 仍需手动放行你的业务 TCP/UDP 端口。
+- **避开 `22` 端口触发 `fail2ban` 误杀，双栈需绑定 IPv6**：
+  - 若落地机安装了 `fail2ban`，将健康检查设为 TCP `22`（SSH）会因 NLB 每 10 秒空连探测或公网扫描经 SNAT 触发 `f2b-sshd` 封禁 NLB 私网 IP（导致 `bs-v4` 变 `CRITICAL` 且 22 端口 `Connection refused`）。建议点击 **「改检测端口」** 换用常驻业务 TCP 端口，并在落地机执行 `fail2ban-client set sshd unbanip <NLB私网IP>` 解封。
+  - 若开启了 **IPv4 + IPv6 双栈**，所选检测端口的服务须同时监听 IPv4 与 IPv6（`[::]` / `*`）；若仅监听 `0.0.0.0`，会出现 IPv4 正常但 `bs-v6` 报 `CRITICAL`。
 
 </details>
 
