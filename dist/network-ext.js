@@ -1871,7 +1871,7 @@ export function registerNetworkExt(app, deps) {
       const msg = errorMessage(e);
       if (isRetryableStepError(e, state) && prevTransientRetries < MAX_STEP_TRANSIENT_RETRIES) {
         const nextRetry = prevTransientRetries + 1;
-        const waitMs = Math.min(8000, 3000 + nextRetry * 1000);
+        const waitMs = Math.min(12000, 3000 + nextRetry * 1500);
         state.transientRetries = nextRetry;
         state.lastMessage = `检测到新订阅区域 IAM 鉴权同步或云端瞬时抖动，正在自动退避重试（${nextRetry}/${MAX_STEP_TRANSIENT_RETRIES}）…`;
         const retryingRow = await saveRelay(c.env, relayRow, {

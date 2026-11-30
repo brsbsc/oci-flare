@@ -2080,18 +2080,40 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
         item: {
           id: "rel_1",
           name: "kr-to-lon",
-          status: "active",
-          phase: "active",
+          status: "provisioning",
+          phase: "nlb_rotate",
           regionA: "ap-chuncheon-1",
           regionB: "uk-london-1",
           instanceBId: "ocid1.instance.1",
           instanceBName: "lon-vm",
-          nlbPublicIpv4: "134.185.127.99",
+          nlbPublicIpv4: "",
           nlbPublicIpv6: "",
           config: { protocol: "TCP_AND_UDP", listenPort: 0, healthPort: 22, enableIpv6: false },
-          live: { rpcPeeringStatus: "PEERED", nlbState: "ACTIVE", health: { status: "OK" } },
+          live: null,
           state: { a: { vcnCidr: "10.200.0.0/16" }, b: { privateIpv4: "10.0.0.8" } },
-          lastMessage: "已更换入口公网 IP",
+          lastMessage: "正在释放当前入口 NLB…",
+        },
+      });
+    }
+    if (u.pathname === "/api/cfgs/cfg_test/relays/rel_1/step") {
+      return jsonRes({
+        done: false,
+        waitMs: 7500,
+        item: {
+          id: "rel_1",
+          name: "kr-to-lon",
+          status: "provisioning",
+          phase: "nlb_rotate",
+          regionA: "ap-chuncheon-1",
+          regionB: "uk-london-1",
+          instanceBId: "ocid1.instance.1",
+          instanceBName: "lon-vm",
+          nlbPublicIpv4: "",
+          nlbPublicIpv6: "",
+          config: { protocol: "TCP_AND_UDP", listenPort: 0, healthPort: 22, enableIpv6: false },
+          live: null,
+          state: { a: { vcnCidr: "10.200.0.0/16" }, b: { privateIpv4: "10.0.0.8" } },
+          lastMessage: "等待新区域 IAM 同步退避重试…",
         },
       });
     }
@@ -2189,9 +2211,12 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
   };
 
   const origSetTimeout = globalThis.setTimeout;
+  const scheduledDelays = [];
   globalThis.setTimeout = (fn, ms, ...args) => {
+    const n = Number(ms);
+    if (Number.isFinite(n)) scheduledDelays.push(n);
     const handle = origSetTimeout(fn, ms, ...args);
-    if (Number(ms) >= 3000) handle?.unref?.();
+    if (n >= 3000) handle?.unref?.();
     return handle;
   };
 
@@ -2246,7 +2271,8 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     assert.match(delSteps.textContent, /清理A区专网/);
     assert.doesNotMatch(delSteps.textContent, /创建入口NLB/);
 
-    // Wizard: switching regionA from uk-london-1 to ap-chuncheon-1 must auto-swap regionB and update untouched relay name to chuncheon-to-london
+    // Wizard: default regionA must pick non-home subscribed region (ap-chuncheon-1) and regionB must pick home region (uk-london-1);
+    // switching regionA to uk-london-1 must auto-swap regionB and update untouched relay name to london-to-chuncheon
     const newRelayBtn = docEl.querySelectorAll("button").find((b) => b.textContent.includes("新建跨区中转"));
     newRelayBtn.click();
     await flush(6);
@@ -2254,25 +2280,34 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     assert.ok(wizardDialog, "wizard dialog must open");
     const wizSelects = wizardDialog.querySelectorAll("select");
     const nameField = wizardDialog.querySelector('input[placeholder="chuncheon-to-sanjose"]');
-    assert.equal(nameField.value, "london-to-chuncheon");
-    wizSelects[0].value = "ap-chuncheon-1";
+    assert.equal(wizSelects[0].value, "ap-chuncheon-1", "wizard must default regionA to non-home region");
+    assert.equal(wizSelects[1].value, "uk-london-1", "wizard must default regionB to home region");
+    assert.equal(nameField.value, "chuncheon-to-london");
+    wizSelects[0].value = "uk-london-1";
     wizSelects[0].dispatchEvent({ type: "change" });
     await flush(4);
-    assert.equal(wizSelects[1].value, "uk-london-1", "regionB must auto-swap when regionA picks previous regionB");
-    assert.equal(nameField.value, "chuncheon-to-london", "untouched relay name must auto-update when regionA/regionB change");
+    assert.equal(wizSelects[1].value, "ap-chuncheon-1", "regionB must auto-swap when regionA picks previous regionB");
+    assert.equal(nameField.value, "london-to-chuncheon", "untouched relay name must auto-update when regionA/regionB change");
     const wizardNumberInputs = wizardDialog.querySelectorAll('input[type="number"]');
     assert.equal(String(wizardNumberInputs[1]?.value), "22", "wizard TCP healthPort must default to 22 (SSH)");
+    assert.match(wizardDialog.textContent, /fail2ban/, "wizard must warn about fail2ban banning NLB private IP when using port 22");
     wizardDialog.querySelector('button[aria-label="关闭"]').click();
     await flush(2);
 
-    // CRITICAL health relay card must display actionable warning & allow updating healthPort in-place to 22
+    // Active relay card must clarify OCI Public NLB does not answer ICMP ping & require tcping on firewall-allowed TCP port
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /不响应 ICMP/);
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /tcping/);
+    // CRITICAL health relay card must display actionable warning & allow updating healthPort in-place
     assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /首次健康检查通过前不会转发/);
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /fail2ban/);
+    assert.match(docEl.querySelector('[role="tabpanel"]').textContent, /同时监听 IPv6/);
     const editHcBtn = docEl.querySelector('[aria-label="修改健康检查端口 kr-to-lon"]');
     assert.ok(editHcBtn, "edit healthPort button must exist on active relay");
     editHcBtn.click();
     await flush(4);
     const hcDialog = bodyEl.querySelector('div[aria-label="修改健康检查端口 · kr-to-lon"]');
     assert.ok(hcDialog, "update healthPort dialog must open");
+    assert.match(hcDialog.textContent, /fail2ban/, "healthPort update dialog must warn about fail2ban on SSH 22");
     const hcInput = hcDialog.querySelector('input[type="number"]');
     assert.ok(hcInput, "healthPort number input must exist");
     hcInput.value = "22";
@@ -2283,9 +2318,19 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     await flush(6);
     assert.ok(apiCalls.includes("/api/cfgs/cfg_test/relays/rel_1/health-port"), "submitting healthPort dialog must POST /health-port");
 
-    // Rotate IP button must exist on active relay and POST /rotate-ip upon confirmation
+    docEl.querySelector('[aria-label="绑定 CF DNS kr-to-lon"]').click();
+    await flush(4);
+    assert.match(bodyEl.textContent, /完整域名记录/);
+    docEl.querySelector('[aria-label="一键拆除 kr-to-lon"]').click();
+    await flush(4);
+    assert.match(bodyEl.textContent, /将被逆序清理的本链路独享资源/);
+    for (const closeBtn of bodyEl.querySelectorAll('button[aria-label="关闭"]')) closeBtn.click();
+    await flush(2);
+
+    // Rotate IP button must exist on active relay, POST /rotate-ip upon confirmation, and honor server waitMs > 3000 without clamping to 3000ms
     const rotateBtn = docEl.querySelector('[aria-label="更换入口 IP kr-to-lon"]');
     assert.ok(rotateBtn, "rotate entry IP button must exist on active relay");
+    const stepCallsBeforeRotate = apiCalls.filter((u) => u.endsWith("/step")).length;
     rotateBtn.click();
     await flush(4);
     const confirmRotateBtn = bodyEl.querySelectorAll("button").find((b) => b.textContent.includes("确认更换 IP"));
@@ -2293,13 +2338,11 @@ test("NetworkView mounts inside real Vue 3 runtime and renders non-empty tabpane
     confirmRotateBtn.click();
     await flush(6);
     assert.ok(apiCalls.includes("/api/cfgs/cfg_test/relays/rel_1/rotate-ip"), "confirming rotate IP must POST /rotate-ip");
-
-    docEl.querySelector('[aria-label="绑定 CF DNS kr-to-lon"]').click();
+    // Wait for the initial 300ms scheduleNextStep to call /step and schedule the 7500ms server backoff
+    await new Promise((r) => origSetTimeout(r, 380));
     await flush(4);
-    assert.match(bodyEl.textContent, /完整域名记录/);
-    docEl.querySelector('[aria-label="一键拆除 kr-to-lon"]').click();
-    await flush(4);
-    assert.match(bodyEl.textContent, /将被逆序清理的本链路独享资源/);
+    assert.ok(apiCalls.filter((u) => u.endsWith("/step")).length > stepCallsBeforeRotate, "provisioning relay must trigger /step polling");
+    assert.ok(scheduledDelays.includes(7500), `scheduleNextStep must respect server waitMs (7500ms) instead of clamping to 3000ms; got ${JSON.stringify(scheduledDelays.slice(-8))}`);
 
     // Open Region Subscription dialog -> shows Chinese region annotations, semantic <search>, and supports Chinese filtering
     const regMgrBtn = docEl.querySelectorAll("button").find((b) => b.textContent.includes("管理/订阅区域"));

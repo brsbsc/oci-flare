@@ -311,7 +311,7 @@ export const RelayPanel = defineComponent({
       const targetCfgId = props.cfgId;
       pollingTimer.value = setTimeout(async () => {
         if (gen !== pollGen) return;
-        let nextDelay = 3000;
+        let nextDelay = null;
         for (const r of pending) {
           if (gen !== pollGen) return;
           if (stepping.has(r.id)) continue;
@@ -326,14 +326,17 @@ export const RelayPanel = defineComponent({
               if (res.item.status === "deleted") toast(`链路「${res.item.name}」已安全拆除`, "success");
               if (res.item.status === "failed") toast(`链路「${res.item.name}」执行失败：${res.item.lastError}`, "error");
             }
-            if (!res.done && res.waitMs) nextDelay = Math.min(nextDelay, Math.max(1000, res.waitMs));
+            if (!res.done && res.waitMs) {
+              const stepWait = Math.min(15000, Math.max(1000, Number(res.waitMs) || 3000));
+              nextDelay = nextDelay === null ? stepWait : Math.min(nextDelay, stepWait);
+            }
           } catch (e) {
             if (gen === pollGen) toast(e.message, "error");
           } finally {
             stepping.delete(r.id);
           }
         }
-        if (gen === pollGen) scheduleNextStep(nextDelay);
+        if (gen === pollGen) scheduleNextStep(nextDelay ?? 3000);
       }, delayMs);
     }
 
@@ -362,10 +365,16 @@ export const RelayPanel = defineComponent({
     async function openWizard(presetRegionA = "") {
       if (!catalogLoaded.value) await loadCatalog();
       const ready = readyRegions.value;
-      wizard.regionA = presetRegionA && ready.some((r) => r.regionName === presetRegionA)
+      const homeRegion = catalog.value.homeRegion || ready.find((r) => r.isHomeRegion)?.regionName || "";
+      const nonHomeReady = ready.find((r) => !r.isHomeRegion && r.regionName !== homeRegion);
+      const preferredA = presetRegionA && ready.some((r) => r.regionName === presetRegionA)
         ? presetRegionA
-        : (ready[0]?.regionName || "");
-      wizard.regionB = ready.find((r) => r.regionName !== wizard.regionA)?.regionName || "";
+        : (nonHomeReady?.regionName || ready[0]?.regionName || "");
+      wizard.regionA = preferredA;
+      const homeAsB = homeRegion && homeRegion !== preferredA && ready.some((r) => r.regionName === homeRegion)
+        ? homeRegion
+        : "";
+      wizard.regionB = homeAsB || ready.find((r) => r.regionName !== wizard.regionA)?.regionName || "";
       wizardNameTouched = false;
       wizard.name = defaultRelayName(wizard.regionA, wizard.regionB);
       wizard.enableIpv6 = false;
@@ -898,12 +907,29 @@ export const RelayPanel = defineComponent({
 
                   // 进度条与消息
                   r.status !== "active" ? renderStepBar(r) : null,
+                  r.status === "active" && (r.nlbPublicIpv4 || r.nlbPublicIpv6)
+                    ? h(
+                        "div",
+                        { class: "text-[11px] text-slate-400" },
+                        "测试提示：OCI 公网 NLB 不响应 ICMP（ping 必然超时），连通性测试请使用 tcping 指向 B 机已监听且系统防火墙（ufw/iptables）已放行的 TCP 端口。"
+                      )
+                    : null,
                   r.status === "active" && r.live?.health?.status === "CRITICAL"
                     ? h("div", { class: "danger-confirm-box text-xs", role: "alert" }, [
                         h(
                           "div",
                           null,
-                          `健康检查未通过（B 机 TCP ${r.config.healthPort || "-"} 未响应）：OCI NLB 在首次健康检查通过前不会转发任何流量（即便勾选 Fail Open）。请确认 B 机已开放该端口，或点击右上角「改检测端口」改为 SSH 22 等已监听 TCP 端口。`
+                          (() => {
+                            const critSets = r.live?.health?.criticalStateBackendSetNames || [];
+                            const onlyV6Failed = critSets.length === 1 && critSets[0] === "bs-v6";
+                            if (onlyV6Failed) {
+                              return `仅 IPv6 后端集（bs-v6）未响应 B 机 TCP ${r.config.healthPort || "-"}，IPv4（bs-v4）正常：请确认 B 机该服务同时监听了 IPv6（[::] / 双栈，而非仅 0.0.0.0）且 IPv6 防火墙已放行，或点右上角「改检测端口」换用双栈监听端口。`;
+                            }
+                            if (Number(r.config?.healthPort) === 22) {
+                              return "健康检查未通过（B 机 TCP 22 未响应）：OCI NLB 在首次健康检查通过前不会转发任何流量（即便勾选 Fail Open）。若 B 机装有 fail2ban，NLB 每 10 秒空连探测或公网 SSH 扫描经 SNAT 后极易封禁 NLB 内网 IP——建议点击右上角「改检测端口」换用业务 TCP 端口，并在 B 机解封该内网 IP。";
+                            }
+                            return `健康检查未通过（B 机 TCP ${r.config.healthPort || "-"} 未响应）：OCI NLB 在首次健康检查通过前不会转发任何流量（即便勾选 Fail Open）。请确认 B 机服务已监听且本机防火墙（ufw/iptables）已放行该端口，或点击右上角「改检测端口」换用其他常驻业务 TCP 端口（装有 fail2ban 建议避开 22；双栈链路需服务同时监听 IPv6）。`;
+                          })()
                         ),
                       ])
                     : null,
@@ -1028,7 +1054,7 @@ export const RelayPanel = defineComponent({
                         onInput: (e) => (wizard.listenPort = Number(e.target.value)),
                       }),
                   }),
-                  h(UiField, { label: "TCP 健康检查端口", required: "", hint: "必填 B 机已监听 TCP 端口（默认 22=SSH；首次探测通过后全端口转发才激活）" }, {
+                  h(UiField, { label: "TCP 健康检查端口", required: "", hint: "必填 B 机已放行的 TCP 端口（默认 22；若装有 fail2ban 建议改填业务 TCP 端口，防止空探测触发封禁 NLB 内网 IP）" }, {
                     default: () =>
                       h("input", {
                         type: "number",
@@ -1353,7 +1379,7 @@ export const RelayPanel = defineComponent({
                   {
                     label: "B 区域实例已监听的 TCP 端口",
                     required: "",
-                    hint: "OCI NLB 要求首次健康检查通过后才会激活转发；Linux 实例建议填 SSH 端口（默认 22）",
+                    hint: "OCI NLB 需首次健康检查通过才激活转发；建议填落地机常驻且防火墙已放行的业务 TCP 端口（装有 fail2ban 请避开 SSH 22，防止触发封禁 NLB 内网 IP）",
                   },
                   {
                     default: () =>

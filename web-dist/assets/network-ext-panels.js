@@ -1122,7 +1122,7 @@ export const NlbPanel = defineComponent({
                         onInput: (e) => (form.listenPort = Number(e.target.value)),
                       }),
                   }),
-                  h(UiField, { label: "TCP 健康检查端口", required: "", hint: "默认 22(SSH)，须为已监听端口" }, {
+                  h(UiField, { label: "TCP 健康检查端口", required: "", hint: "默认 22，须为已放行且正在监听的端口（装有 fail2ban 建议避开 22）" }, {
                     default: () =>
                       h("input", {
                         type: "number",
