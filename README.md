@@ -261,6 +261,21 @@ Allow group <你的组名> to inspect limits in tenancy
 2. 在 **已获授权的 JavaScript 来源** 中添加你的面板域名（如 `https://oci.example.com`）；认证采用浏览器弹窗模式，无需配置回调重定向 URI。
 3. 复制生成的 **Client ID**，在面板 **系统设置 → Google 一键登录** 中填入 Client ID 与允许登录的邮箱白名单（多个邮箱用英文逗号分隔），勾选启用并保存即可。
 
+### Cloudflare 套餐限制
+
+面板可以跑在 Workers Free 上，但免费套餐有三条上限会影响定时任务：
+
+| 上限（Workers Free） | 面板的处理方式 |
+| :--- | :--- |
+| 每次触发最多 50 个外部请求 | 每轮定时任务共用一个预算（45 个），先跑换 IP、再跑抢机；本轮排不上的任务保持到期状态，下一分钟接着跑 |
+| 每次调用 10 ms CPU | 超出部分依赖平台的宽限；长期同时跑多个任务时，日志里出现 `exceededCpu` 就该升级 |
+| Durable Objects 每天 10 万次请求 | 每个任务每轮只合并发送一次日志 |
+
+升级到 Workers Paid 后，可以把 `dist/index.js` 里的 `SUBREQUEST_BUDGET` 调大，让一轮跑更多任务。
+
+> [!WARNING]
+> **root 密码也会以明文写进 OCI 实例标签**：用 root 密码方式开机时，为了以后能在面板里查看，密码会写入该实例的 `root-password` 自由标签（Freeform Tag）。租户内任何能读取实例的用户或 API Key 都能看到它。介意的话请改用 SSH 公钥登录，或开机后在 OCI 控制台删除该标签并修改密码。
+
 ---
 
 ## 常见问题
@@ -349,4 +364,4 @@ Allow group <你的组名> to inspect limits in tenancy
 npm test
 ```
 
-**隐私与加密说明**：所有敏感字段（OCI 私钥、私钥口令、实例 root 密码、Telegram Bot Token、Webhook 密钥及第三方凭证）均通过你的专属 `KEY_SECRET` 经 **HKDF-SHA256 + AES-256-GCM** 加密后存储在你自己的 Cloudflare D1 数据库中；会话令牌内置 `jti` 与密码版本校验，改密即刻全端失效；第三方放货统计上报与公共频道广播均**默认关闭**，仅在你主动配置对应开关或凭证后才会启用。
+**隐私与加密说明**：存在 D1 里的敏感字段（OCI 私钥、私钥口令、抢机任务里的 root 密码、Telegram Bot Token、Webhook 密钥及第三方凭证）均通过你的专属 `KEY_SECRET` 经 **HKDF-SHA256 + AES-256-GCM** 加密后存储在你自己的 Cloudflare D1 数据库中；会话令牌内置 `jti` 与密码版本校验，改密即刻全端失效；第三方放货统计上报与公共频道广播均**默认关闭**，仅在你主动配置对应开关或凭证后才会启用。
