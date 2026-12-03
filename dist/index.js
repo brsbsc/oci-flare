@@ -203638,7 +203638,6 @@ function publicCfg(row) {
     userOcid: row.user_ocid,
     fingerprint: row.fingerprint,
     compartmentId: row.compartment_id,
-    proxy: row.proxy,
     tenantName: row.tenant_name ?? meta.name ?? null,
     tenantDescription: meta.description ?? null,
     tenantCreatedAt: meta.timeCreated ?? null,
@@ -204307,9 +204306,9 @@ app.post("/api/cfgs", async (c) => {
   }
   await c.env.DB.prepare(
     `INSERT INTO oci_cfg (id, name, tenancy_ocid, user_ocid, fingerprint, region, compartment_id,
-      private_key_enc, passphrase_enc, proxy, status, last_error, last_checked_at, regions,
+      private_key_enc, passphrase_enc, status, last_error, last_checked_at, regions,
       tenant_name, tenant_meta, plan_type, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     id,
     String(body.name).trim(),
@@ -204320,7 +204319,6 @@ app.post("/api/cfgs", async (c) => {
     compartmentId,
     await encryptText(keySecret(c.env), privateKey),
     body.passphrase ? await encryptText(keySecret(c.env), body.passphrase) : null,
-    body.proxy?.trim() || null,
     status,
     lastError,
     status === "active" ? ts : null,
@@ -204367,10 +204365,6 @@ app.patch("/api/cfgs/:id", async (c) => {
   if (body.compartmentId !== void 0) {
     sets.push("compartment_id = ?");
     values.push(body.compartmentId.trim() || null);
-  }
-  if (body.proxy !== void 0) {
-    sets.push("proxy = ?");
-    values.push(body.proxy.trim() || null);
   }
   if (body.privateKey !== void 0) {
     if (!body.privateKey.includes("PRIVATE KEY")) return badRequest("\u79C1\u94A5\u683C\u5F0F\u4E0D\u6B63\u786E");
@@ -205461,8 +205455,6 @@ function publicTask(row) {
     memoryGb: row.memory_gb,
     bootVolumeGb: row.boot_volume_gb,
     osName: row.os_name,
-    osVersion: row.os_version,
-    imageId: row.image_id,
     subnetId: row.subnet_id,
     // 不回显 root 密码明文；仅告知是否已配置，编辑时留空即保持不变
     rootPassword: "",
@@ -205472,7 +205464,6 @@ function publicTask(row) {
     successCount: row.success_count,
     attemptCount: row.attempt_count,
     intervalSec: row.interval_sec,
-    capacityCheck: !!row.capacity_check,
     status: row.status,
     // 换 IP 任务字段
     instanceId: row.instance_id,
@@ -205552,14 +205543,13 @@ app.post("/api/tasks", async (c) => {
   if (loginError) return badRequest(loginError);
   const rootPasswordEnc = rootPassword ? await encryptText(keySecret(c.env), rootPassword) : null;
   const shape = shapeOf(body.shape ?? "ARM");
-  const os = osFilter(body.osName);
   const id = randomId("task");
   const ts = nowIso();
   await c.env.DB.prepare(
     `INSERT INTO task (id, cfg_id, type, name, region, compartment_id, availability_domain, shape, ocpus, memory_gb,
-      boot_volume_gb, os_name, os_version, image_id, subnet_id, root_password, ssh_public_key,
-      target_count, success_count, attempt_count, interval_sec, capacity_check, status, next_run_at, created_at, updated_at)
-     VALUES (?, ?, 'launch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 'running', ?, ?, ?)`
+      boot_volume_gb, os_name, subnet_id, root_password, ssh_public_key,
+      target_count, success_count, attempt_count, interval_sec, status, next_run_at, created_at, updated_at)
+     VALUES (?, ?, 'launch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 'running', ?, ?, ?)`
   ).bind(
     id,
     body.cfgId,
@@ -205572,14 +205562,11 @@ app.post("/api/tasks", async (c) => {
     memoryGb,
     bootVolumeGb,
     body.osName || "Canonical Ubuntu 22.04",
-    os.operatingSystemVersion,
-    body.imageId?.trim() || null,
     body.subnetId?.trim() || null,
     rootPasswordEnc,
     sshPublicKey || null,
     target,
     interval,
-    body.capacityCheck === false ? 0 : 1,
     Date.now(),
     ts,
     ts
@@ -205646,7 +205633,7 @@ app.patch("/api/tasks/:id", async (c) => {
     values.push(body.availabilityDomain.trim() || null);
   }
   if (body.shape !== void 0) {
-    sets.push("shape = ?", "image_id = NULL");
+    sets.push("shape = ?");
     values.push(shapeOf(body.shape));
   }
   if (body.ocpus !== void 0) {
@@ -205668,21 +205655,12 @@ app.patch("/api/tasks/:id", async (c) => {
     values.push(Math.max(n, 50));
   }
   if (body.osName !== void 0) {
-    const os = osFilter(body.osName);
-    sets.push("os_name = ?", "os_version = ?", "image_id = NULL");
-    values.push(body.osName, os.operatingSystemVersion);
-  }
-  if (body.imageId !== void 0) {
-    sets.push("image_id = ?");
-    values.push(body.imageId.trim() || null);
+    sets.push("os_name = ?");
+    values.push(body.osName);
   }
   if (body.subnetId !== void 0) {
     sets.push("subnet_id = ?");
     values.push(body.subnetId.trim() || null);
-  }
-  if (body.capacityCheck !== void 0) {
-    sets.push("capacity_check = ?");
-    values.push(body.capacityCheck ? 1 : 0);
   }
   if (!sets.length) return c.json({ ok: true });
   sets.push("updated_at = ?");
