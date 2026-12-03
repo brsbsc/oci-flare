@@ -137,82 +137,79 @@ export function registerNetworkExt(app, deps) {
     deleteDnsRecord,
   } = deps;
 
-  async function requireCfg(c) {
+  // 本文件所有接口共用：先查配置（没有就 404），处理过程中抛出的错误统一转成 400
+  const withCfg = (handler) => async (c) => {
     const row = await getCfg(c.env, c.req.param("id"));
-    if (!row) return { row: null, resp: Response.json({ error: "配置不存在" }, { status: 404 }) };
-    return { row, resp: null };
-  }
+    if (!row) return Response.json({ error: "配置不存在" }, { status: 404 });
+    try {
+      return await handler(c, row);
+    } catch (e) {
+      return Response.json({ error: errorMessage(e) }, { status: 400 });
+    }
+  };
 
   // -------------------------------------------------------------------------
   // 1) 通用路由表管理（支持展示/删除任意存量规则；新建下拉仅列 CIDR 兼容网关）
   // -------------------------------------------------------------------------
-  app.get("/api/cfgs/:id/route-tables", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
-    try {
-      const { region, compartment } = resolveScope(c, row);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const data = await runTraced(traceFor(c, row.id), async () => {
-        const [rts, vcns, igws, drgs, nats] = await Promise.all([
-          listAll((page) => clients.vnet.listRouteTables({ compartmentId: clients.compartmentId, page })),
-          listAll((page) => clients.vnet.listVcns({ compartmentId: clients.compartmentId, page })),
-          listAll((page) => clients.vnet.listInternetGateways({ compartmentId: clients.compartmentId, page })).catch(() => []),
-          listAll((page) => clients.vnet.listDrgs({ compartmentId: clients.compartmentId, page })).catch(() => []),
-          listAll((page) => clients.vnet.listNatGateways({ compartmentId: clients.compartmentId, page })).catch(() => []),
-        ]);
-        const vcnName = new Map(vcns.map((v) => [v.id, v.displayName ?? ""]));
-        const entityMap = new Map();
-        const targets = [];
-        for (const g of igws) {
-          if (!g?.id || g.lifecycleState === "TERMINATED") continue;
-          const item = { id: g.id, name: g.displayName || "Internet Gateway", type: "IGW", vcnId: g.vcnId || "" };
-          entityMap.set(g.id, item);
-          targets.push(item);
-        }
-        for (const d of drgs) {
-          if (!d?.id || d.lifecycleState === "TERMINATED") continue;
-          const item = { id: d.id, name: d.displayName || "DRG", type: "DRG", vcnId: "" };
-          entityMap.set(d.id, item);
-          targets.push(item);
-        }
-        for (const n of nats) {
-          if (!n?.id || n.lifecycleState === "TERMINATED") continue;
-          const item = { id: n.id, name: n.displayName || "NAT Gateway", type: "NAT", vcnId: n.vcnId || "" };
-          entityMap.set(n.id, item);
-          targets.push(item);
-        }
-        const routeTables = rts
-          .filter((rt) => rt.lifecycleState !== "TERMINATED")
-          .map((rt) => ({
-            id: rt.id,
-            name: rt.displayName ?? "",
-            vcnId: rt.vcnId ?? "",
-            vcnName: vcnName.get(rt.vcnId ?? "") ?? "",
-            state: rt.lifecycleState ?? "",
-            rules: (rt.routeRules ?? []).map((r, index) => {
-              const target = entityMap.get(r.networkEntityId);
-              return {
-                index,
-                destination: r.destination ?? r.cidrBlock ?? "",
-                destinationType: r.destinationType ?? "CIDR_BLOCK",
-                networkEntityId: r.networkEntityId ?? "",
-                targetName: target?.name || r.networkEntityId || "",
-                targetType: target?.type || inferEntityType(r.networkEntityId),
-                description: r.description ?? "",
-              };
-            }),
-          }));
-        return { routeTables, targets, region };
-      });
-      return c.json(data);
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+  app.get("/api/cfgs/:id/route-tables", withCfg(async (c, row) => {
+    const { region, compartment } = resolveScope(c, row);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const data = await runTraced(traceFor(c, row.id), async () => {
+      const [rts, vcns, igws, drgs, nats] = await Promise.all([
+        listAll((page) => clients.vnet.listRouteTables({ compartmentId: clients.compartmentId, page })),
+        listAll((page) => clients.vnet.listVcns({ compartmentId: clients.compartmentId, page })),
+        listAll((page) => clients.vnet.listInternetGateways({ compartmentId: clients.compartmentId, page })).catch(() => []),
+        listAll((page) => clients.vnet.listDrgs({ compartmentId: clients.compartmentId, page })).catch(() => []),
+        listAll((page) => clients.vnet.listNatGateways({ compartmentId: clients.compartmentId, page })).catch(() => []),
+      ]);
+      const vcnName = new Map(vcns.map((v) => [v.id, v.displayName ?? ""]));
+      const entityMap = new Map();
+      const targets = [];
+      for (const g of igws) {
+        if (!g?.id || g.lifecycleState === "TERMINATED") continue;
+        const item = { id: g.id, name: g.displayName || "Internet Gateway", type: "IGW", vcnId: g.vcnId || "" };
+        entityMap.set(g.id, item);
+        targets.push(item);
+      }
+      for (const d of drgs) {
+        if (!d?.id || d.lifecycleState === "TERMINATED") continue;
+        const item = { id: d.id, name: d.displayName || "DRG", type: "DRG", vcnId: "" };
+        entityMap.set(d.id, item);
+        targets.push(item);
+      }
+      for (const n of nats) {
+        if (!n?.id || n.lifecycleState === "TERMINATED") continue;
+        const item = { id: n.id, name: n.displayName || "NAT Gateway", type: "NAT", vcnId: n.vcnId || "" };
+        entityMap.set(n.id, item);
+        targets.push(item);
+      }
+      const routeTables = rts
+        .filter((rt) => rt.lifecycleState !== "TERMINATED")
+        .map((rt) => ({
+          id: rt.id,
+          name: rt.displayName ?? "",
+          vcnId: rt.vcnId ?? "",
+          vcnName: vcnName.get(rt.vcnId ?? "") ?? "",
+          state: rt.lifecycleState ?? "",
+          rules: (rt.routeRules ?? []).map((r, index) => {
+            const target = entityMap.get(r.networkEntityId);
+            return {
+              index,
+              destination: r.destination ?? r.cidrBlock ?? "",
+              destinationType: r.destinationType ?? "CIDR_BLOCK",
+              networkEntityId: r.networkEntityId ?? "",
+              targetName: target?.name || r.networkEntityId || "",
+              targetType: target?.type || inferEntityType(r.networkEntityId),
+              description: r.description ?? "",
+            };
+          }),
+        }));
+      return { routeTables, targets, region };
+    });
+    return c.json(data);
+  }));
 
-  app.post("/api/cfgs/:id/route-tables/:rtId/rules", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/route-tables/:rtId/rules", withCfg(async (c, row) => {
     const body = await c.req.json().catch(() => ({}));
     const destination = String(body.destination ?? "").trim();
     const networkEntityId = String(body.networkEntityId ?? "").trim();
@@ -226,159 +223,135 @@ export function registerNetworkExt(app, deps) {
     if (isOcidPrefix(networkEntityId, "ocid1.servicegateway.")) {
       return badRequest("新建 CIDR 路由规则不支持选择 Service Gateway（请选择 IGW、DRG 或 NAT 网关）");
     }
-    try {
-      const { region, compartment } = resolveScope(c, row, body);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const result = await runTraced(traceFor(c, row.id), async () => {
-        const rtId = c.req.param("rtId");
-        const cur = (await clients.vnet.getRouteTable({ rtId })).routeTable;
-        if (!cur) throw new Error("路由表不存在");
-        const rules = [...(cur.routeRules ?? [])];
-        const exists = rules.some(
-          (r) =>
-            (r.destination ?? r.cidrBlock ?? "").toLowerCase() === destination.toLowerCase() &&
-            r.networkEntityId === networkEntityId
-        );
-        if (exists) return { added: false };
-        rules.push({
-          destination,
-          destinationType: core?.models?.RouteRule?.DestinationType?.CidrBlock || "CIDR_BLOCK",
-          networkEntityId,
-          ...(description ? { description } : {}),
-        });
-        await clients.vnet.updateRouteTable({
-          rtId,
-          updateRouteTableDetails: { routeRules: rules },
-        });
-        return { added: true };
+    const { region, compartment } = resolveScope(c, row, body);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const result = await runTraced(traceFor(c, row.id), async () => {
+      const rtId = c.req.param("rtId");
+      const cur = (await clients.vnet.getRouteTable({ rtId })).routeTable;
+      if (!cur) throw new Error("路由表不存在");
+      const rules = [...(cur.routeRules ?? [])];
+      const exists = rules.some(
+        (r) =>
+          (r.destination ?? r.cidrBlock ?? "").toLowerCase() === destination.toLowerCase() &&
+          r.networkEntityId === networkEntityId
+      );
+      if (exists) return { added: false };
+      rules.push({
+        destination,
+        destinationType: core?.models?.RouteRule?.DestinationType?.CidrBlock || "CIDR_BLOCK",
+        networkEntityId,
+        ...(description ? { description } : {}),
       });
-      return c.json(result);
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+      await clients.vnet.updateRouteTable({
+        rtId,
+        updateRouteTableDetails: { routeRules: rules },
+      });
+      return { added: true };
+    });
+    return c.json(result);
+  }));
 
-  app.delete("/api/cfgs/:id/route-tables/:rtId/rules", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.delete("/api/cfgs/:id/route-tables/:rtId/rules", withCfg(async (c, row) => {
     const index = Number(c.req.query("index"));
     if (!Number.isInteger(index) || index < 0) return badRequest("规则索引不合法");
     const expectedDest = String(c.req.query("destination") ?? "").trim();
     const expectedTarget = String(c.req.query("networkEntityId") ?? "").trim();
-    try {
-      const { region, compartment } = resolveScope(c, row);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      await runTraced(traceFor(c, row.id), async () => {
-        const rtId = c.req.param("rtId");
-        const cur = (await clients.vnet.getRouteTable({ rtId })).routeTable;
-        if (!cur) throw new Error("路由表不存在");
-        const rules = [...(cur.routeRules ?? [])];
-        if (index >= rules.length) throw new Error("规则索引不存在");
-        const targetRule = rules[index];
-        const curDest = String(targetRule.destination ?? targetRule.cidrBlock ?? "");
-        if (expectedDest && curDest !== expectedDest) {
-          throw new Error("路由表规则已变更，请刷新后重试");
-        }
-        if (expectedTarget && String(targetRule.networkEntityId ?? "") !== expectedTarget) {
-          throw new Error("路由表规则目标网关已变更，请刷新后重试");
-        }
-        rules.splice(index, 1);
-        await clients.vnet.updateRouteTable({
-          rtId,
-          updateRouteTableDetails: { routeRules: rules },
-        });
+    const { region, compartment } = resolveScope(c, row);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    await runTraced(traceFor(c, row.id), async () => {
+      const rtId = c.req.param("rtId");
+      const cur = (await clients.vnet.getRouteTable({ rtId })).routeTable;
+      if (!cur) throw new Error("路由表不存在");
+      const rules = [...(cur.routeRules ?? [])];
+      if (index >= rules.length) throw new Error("规则索引不存在");
+      const targetRule = rules[index];
+      const curDest = String(targetRule.destination ?? targetRule.cidrBlock ?? "");
+      if (expectedDest && curDest !== expectedDest) {
+        throw new Error("路由表规则已变更，请刷新后重试");
+      }
+      if (expectedTarget && String(targetRule.networkEntityId ?? "") !== expectedTarget) {
+        throw new Error("路由表规则目标网关已变更，请刷新后重试");
+      }
+      rules.splice(index, 1);
+      await clients.vnet.updateRouteTable({
+        rtId,
+        updateRouteTableDetails: { routeRules: rules },
       });
-      return c.json({ ok: true });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+    });
+    return c.json({ ok: true });
+  }));
 
   // -------------------------------------------------------------------------
   // 2) DRG 与 RPC 通用管理
   // -------------------------------------------------------------------------
-  app.get("/api/cfgs/:id/drgs", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
-    try {
-      const { region, compartment } = resolveScope(c, row);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const data = await runTraced(traceFor(c, row.id), async () => {
-        const [drgs, attachments, rpcs, vcns] = await Promise.all([
-          listAll((page) => clients.vnet.listDrgs({ compartmentId: clients.compartmentId, page })),
-          listAll((page) => clients.vnet.listDrgAttachments({ compartmentId: clients.compartmentId, page })).catch(() => []),
-          listAll((page) => clients.vnet.listRemotePeeringConnections({ compartmentId: clients.compartmentId, page })).catch(() => []),
-          listAll((page) => clients.vnet.listVcns({ compartmentId: clients.compartmentId, page })).catch(() => []),
-        ]);
-        const vcnName = new Map(vcns.map((v) => [v.id, v.displayName ?? ""]));
-        const drgName = new Map(drgs.map((d) => [d.id, d.displayName ?? ""]));
-        return {
-          region,
-          drgs: drgs
-            .filter((d) => d.lifecycleState !== "TERMINATED")
-            .map((d) => ({
-              id: d.id,
-              name: d.displayName ?? "",
-              state: d.lifecycleState ?? "",
-              timeCreated: d.timeCreated ? new Date(d.timeCreated).toISOString() : "",
-            })),
-          attachments: attachments
-            .filter((a) => a.lifecycleState !== "DETACHED")
-            .map((a) => ({
-              id: a.id,
-              name: a.displayName ?? "",
-              drgId: a.drgId ?? "",
-              drgName: drgName.get(a.drgId ?? "") ?? "",
-              vcnId: a.vcnId ?? a.networkDetails?.id ?? "",
-              vcnName: vcnName.get(a.vcnId ?? a.networkDetails?.id ?? "") ?? "",
-              state: a.lifecycleState ?? "",
-            })),
-          rpcs: rpcs
-            .filter((r) => r.lifecycleState !== "TERMINATED")
-            .map((r) => ({
-              id: r.id,
-              name: r.displayName ?? "",
-              drgId: r.drgId ?? "",
-              drgName: drgName.get(r.drgId ?? "") ?? "",
-              state: r.lifecycleState ?? "",
-              peeringStatus: r.peeringStatus ?? "NEW",
-              peerId: r.peerId ?? "",
-              peerRegionName: r.peerRegionName ?? "",
-            })),
-          vcns: vcns
-            .filter((v) => v.lifecycleState === "AVAILABLE")
-            .map((v) => ({ id: v.id, name: v.displayName ?? "", cidr: v.cidrBlock ?? "" })),
-        };
-      });
-      return c.json(data);
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+  app.get("/api/cfgs/:id/drgs", withCfg(async (c, row) => {
+    const { region, compartment } = resolveScope(c, row);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const data = await runTraced(traceFor(c, row.id), async () => {
+      const [drgs, attachments, rpcs, vcns] = await Promise.all([
+        listAll((page) => clients.vnet.listDrgs({ compartmentId: clients.compartmentId, page })),
+        listAll((page) => clients.vnet.listDrgAttachments({ compartmentId: clients.compartmentId, page })).catch(() => []),
+        listAll((page) => clients.vnet.listRemotePeeringConnections({ compartmentId: clients.compartmentId, page })).catch(() => []),
+        listAll((page) => clients.vnet.listVcns({ compartmentId: clients.compartmentId, page })).catch(() => []),
+      ]);
+      const vcnName = new Map(vcns.map((v) => [v.id, v.displayName ?? ""]));
+      const drgName = new Map(drgs.map((d) => [d.id, d.displayName ?? ""]));
+      return {
+        region,
+        drgs: drgs
+          .filter((d) => d.lifecycleState !== "TERMINATED")
+          .map((d) => ({
+            id: d.id,
+            name: d.displayName ?? "",
+            state: d.lifecycleState ?? "",
+            timeCreated: d.timeCreated ? new Date(d.timeCreated).toISOString() : "",
+          })),
+        attachments: attachments
+          .filter((a) => a.lifecycleState !== "DETACHED")
+          .map((a) => ({
+            id: a.id,
+            name: a.displayName ?? "",
+            drgId: a.drgId ?? "",
+            drgName: drgName.get(a.drgId ?? "") ?? "",
+            vcnId: a.vcnId ?? a.networkDetails?.id ?? "",
+            vcnName: vcnName.get(a.vcnId ?? a.networkDetails?.id ?? "") ?? "",
+            state: a.lifecycleState ?? "",
+          })),
+        rpcs: rpcs
+          .filter((r) => r.lifecycleState !== "TERMINATED")
+          .map((r) => ({
+            id: r.id,
+            name: r.displayName ?? "",
+            drgId: r.drgId ?? "",
+            drgName: drgName.get(r.drgId ?? "") ?? "",
+            state: r.lifecycleState ?? "",
+            peeringStatus: r.peeringStatus ?? "NEW",
+            peerId: r.peerId ?? "",
+            peerRegionName: r.peerRegionName ?? "",
+          })),
+        vcns: vcns
+          .filter((v) => v.lifecycleState === "AVAILABLE")
+          .map((v) => ({ id: v.id, name: v.displayName ?? "", cidr: v.cidrBlock ?? "" })),
+      };
+    });
+    return c.json(data);
+  }));
 
-  app.post("/api/cfgs/:id/drgs", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/drgs", withCfg(async (c, row) => {
     const body = await c.req.json().catch(() => ({}));
     const displayName = String(body.displayName ?? "").trim() || `drg-${Date.now().toString(36)}`;
-    try {
-      const { region, compartment } = resolveScope(c, row, body);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const item = await runTraced(traceFor(c, row.id), async () => {
-        const res = await clients.vnet.createDrg({
-          createDrgDetails: { compartmentId: clients.compartmentId, displayName },
-        });
-        return res.drg;
+    const { region, compartment } = resolveScope(c, row, body);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const item = await runTraced(traceFor(c, row.id), async () => {
+      const res = await clients.vnet.createDrg({
+        createDrgDetails: { compartmentId: clients.compartmentId, displayName },
       });
-      return c.json({ item });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+      return res.drg;
+    });
+    return c.json({ item });
+  }));
 
-  app.delete("/api/cfgs/:id/drgs/:drgId", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.delete("/api/cfgs/:id/drgs/:drgId", withCfg(async (c, row) => {
     try {
       const { region, compartment } = resolveScope(c, row);
       const clients = await clientsFor(c.env, row, region, compartment);
@@ -391,95 +364,69 @@ export function registerNetworkExt(app, deps) {
       }
       return Response.json({ error: msg }, { status: 400 });
     }
-  });
+  }));
 
-  app.post("/api/cfgs/:id/drg-attachments", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/drg-attachments", withCfg(async (c, row) => {
     const body = await c.req.json().catch(() => ({}));
     const drgId = String(body.drgId ?? "").trim();
     const vcnId = String(body.vcnId ?? "").trim();
     const displayName = String(body.displayName ?? "").trim() || undefined;
     if (!isOcidPrefix(drgId, "ocid1.drg.")) return badRequest("请选择有效的 DRG");
     if (!isOcidPrefix(vcnId, "ocid1.vcn.")) return badRequest("请选择有效的 VCN");
-    try {
-      const { region, compartment } = resolveScope(c, row, body);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const item = await runTraced(traceFor(c, row.id), async () => {
-        const res = await clients.vnet.createDrgAttachment({
-          createDrgAttachmentDetails: {
-            drgId,
-            vcnId,
-            ...(displayName ? { displayName } : {}),
-          },
-        });
-        return res.drgAttachment;
+    const { region, compartment } = resolveScope(c, row, body);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const item = await runTraced(traceFor(c, row.id), async () => {
+      const res = await clients.vnet.createDrgAttachment({
+        createDrgAttachmentDetails: {
+          drgId,
+          vcnId,
+          ...(displayName ? { displayName } : {}),
+        },
       });
-      return c.json({ item });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+      return res.drgAttachment;
+    });
+    return c.json({ item });
+  }));
 
-  app.delete("/api/cfgs/:id/drg-attachments/:attId", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
-    try {
-      const { region, compartment } = resolveScope(c, row);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      await runTraced(traceFor(c, row.id), () =>
-        clients.vnet.deleteDrgAttachment({ drgAttachmentId: c.req.param("attId") })
-      );
-      return c.json({ ok: true });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+  app.delete("/api/cfgs/:id/drg-attachments/:attId", withCfg(async (c, row) => {
+    const { region, compartment } = resolveScope(c, row);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    await runTraced(traceFor(c, row.id), () =>
+      clients.vnet.deleteDrgAttachment({ drgAttachmentId: c.req.param("attId") })
+    );
+    return c.json({ ok: true });
+  }));
 
-  app.post("/api/cfgs/:id/rpcs", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/rpcs", withCfg(async (c, row) => {
     const body = await c.req.json().catch(() => ({}));
     const drgId = String(body.drgId ?? "").trim();
     const displayName = String(body.displayName ?? "").trim() || `rpc-${Date.now().toString(36)}`;
     if (!isOcidPrefix(drgId, "ocid1.drg.")) return badRequest("请选择有效的 DRG");
-    try {
-      const { region, compartment } = resolveScope(c, row, body);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const item = await runTraced(traceFor(c, row.id), async () => {
-        const res = await clients.vnet.createRemotePeeringConnection({
-          createRemotePeeringConnectionDetails: {
-            compartmentId: clients.compartmentId,
-            drgId,
-            displayName,
-          },
-        });
-        return res.remotePeeringConnection;
+    const { region, compartment } = resolveScope(c, row, body);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const item = await runTraced(traceFor(c, row.id), async () => {
+      const res = await clients.vnet.createRemotePeeringConnection({
+        createRemotePeeringConnectionDetails: {
+          compartmentId: clients.compartmentId,
+          drgId,
+          displayName,
+        },
       });
-      return c.json({ item });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+      return res.remotePeeringConnection;
+    });
+    return c.json({ item });
+  }));
 
-  app.delete("/api/cfgs/:id/rpcs/:rpcId", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
-    try {
-      const { region, compartment } = resolveScope(c, row);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      await runTraced(traceFor(c, row.id), () =>
-        clients.vnet.deleteRemotePeeringConnection({ remotePeeringConnectionId: c.req.param("rpcId") })
-      );
-      return c.json({ ok: true });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+  app.delete("/api/cfgs/:id/rpcs/:rpcId", withCfg(async (c, row) => {
+    const { region, compartment } = resolveScope(c, row);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    await runTraced(traceFor(c, row.id), () =>
+      clients.vnet.deleteRemotePeeringConnection({ remotePeeringConnectionId: c.req.param("rpcId") })
+    );
+    return c.json({ ok: true });
+  }));
 
-  app.post("/api/cfgs/:id/rpcs/:rpcId/connect", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/rpcs/:rpcId/connect", withCfg(async (c, row) => {
     const body = await c.req.json().catch(() => ({}));
     const peerId = String(body.peerId ?? "").trim();
     const peerRegionName = String(body.peerRegionName ?? "").trim();
@@ -490,104 +437,86 @@ export function registerNetworkExt(app, deps) {
       return badRequest("对端 RPC OCID 格式不正确（应以 ocid1.remotepeeringconnection. 开头）");
     }
     if (!peerRegionName) return badRequest("请选择对端区域");
-    try {
-      const { region, compartment } = resolveScope(c, row, body);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      await runTraced(traceFor(c, row.id), () =>
-        clients.vnet.connectRemotePeeringConnections({
-          remotePeeringConnectionId: c.req.param("rpcId"),
-          connectRemotePeeringConnectionsDetails: { peerId, peerRegionName },
-        })
-      );
-      return c.json({ ok: true });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+    const { region, compartment } = resolveScope(c, row, body);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    await runTraced(traceFor(c, row.id), () =>
+      clients.vnet.connectRemotePeeringConnections({
+        remotePeeringConnectionId: c.req.param("rpcId"),
+        connectRemotePeeringConnectionsDetails: { peerId, peerRegionName },
+      })
+    );
+    return c.json({ ok: true });
+  }));
 
   // -------------------------------------------------------------------------
   // 3) 通用 NLB 管理（精简 4 接口：列表仅 1 次子请求，详情按需查健康）
   // -------------------------------------------------------------------------
-  app.get("/api/cfgs/:id/nlbs", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
-    try {
-      const { region, compartment } = resolveScope(c, row);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const nlb = createNlbClient(clients, common);
-      const items = await runTraced(traceFor(c, row.id), async () => {
-        const list = await listAll((page) =>
-          nlb.listNetworkLoadBalancers({ compartmentId: clients.compartmentId, page })
-        );
-        return list
-          .filter((x) => x.lifecycleState !== "DELETED")
-          .map((x) => {
-            const ips = extractNlbIps(x);
-            return {
-              id: x.id,
-              name: x.displayName ?? "",
-              state: x.lifecycleState ?? "",
-              isPrivate: !!x.isPrivate,
-              nlbIpVersion: x.nlbIpVersion ?? "IPV4",
-              subnetId: x.subnetId ?? "",
-              publicIpv4: ips.publicIpv4,
-              privateIpv4: ips.privateIpv4,
-              publicIpv6: ips.publicIpv6,
-              ipAddresses: ips.allIps,
-              listenerCount: x.listeners ? Object.keys(x.listeners).length : 0,
-              backendSetCount: x.backendSets ? Object.keys(x.backendSets).length : 0,
-              timeCreated: x.timeCreated ? new Date(x.timeCreated).toISOString() : "",
-            };
-          });
-      });
-      return c.json({ items, region });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+  app.get("/api/cfgs/:id/nlbs", withCfg(async (c, row) => {
+    const { region, compartment } = resolveScope(c, row);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const nlb = createNlbClient(clients, common);
+    const items = await runTraced(traceFor(c, row.id), async () => {
+      const list = await listAll((page) =>
+        nlb.listNetworkLoadBalancers({ compartmentId: clients.compartmentId, page })
+      );
+      return list
+        .filter((x) => x.lifecycleState !== "DELETED")
+        .map((x) => {
+          const ips = extractNlbIps(x);
+          return {
+            id: x.id,
+            name: x.displayName ?? "",
+            state: x.lifecycleState ?? "",
+            isPrivate: !!x.isPrivate,
+            nlbIpVersion: x.nlbIpVersion ?? "IPV4",
+            subnetId: x.subnetId ?? "",
+            publicIpv4: ips.publicIpv4,
+            privateIpv4: ips.privateIpv4,
+            publicIpv6: ips.publicIpv6,
+            ipAddresses: ips.allIps,
+            listenerCount: x.listeners ? Object.keys(x.listeners).length : 0,
+            backendSetCount: x.backendSets ? Object.keys(x.backendSets).length : 0,
+            timeCreated: x.timeCreated ? new Date(x.timeCreated).toISOString() : "",
+          };
+        });
+    });
+    return c.json({ items, region });
+  }));
 
-  app.get("/api/cfgs/:id/nlbs/:nlbId", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
-    try {
-      const { region, compartment } = resolveScope(c, row);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const nlb = createNlbClient(clients, common);
-      const nlbId = c.req.param("nlbId");
-      const item = await runTraced(traceFor(c, row.id), async () => {
-        const [detailResp, healthResp] = await Promise.all([
-          nlb.getNetworkLoadBalancer({ networkLoadBalancerId: nlbId }),
-          nlb.getNetworkLoadBalancerHealth({ networkLoadBalancerId: nlbId }).catch(() => null),
-        ]);
-        const d = detailResp.networkLoadBalancer;
-        if (!d) throw new Error("网络负载均衡器不存在");
-        const ips = extractNlbIps(d);
-        return {
-          id: d.id,
-          name: d.displayName ?? "",
-          state: d.lifecycleState ?? "",
-          isPrivate: !!d.isPrivate,
-          nlbIpVersion: d.nlbIpVersion ?? "IPV4",
-          subnetId: d.subnetId ?? "",
-          publicIpv4: ips.publicIpv4,
-          privateIpv4: ips.privateIpv4,
-          publicIpv6: ips.publicIpv6,
-          ipAddresses: ips.allIps,
-          listeners: d.listeners ?? {},
-          backendSets: d.backendSets ?? {},
-          health: healthResp?.networkLoadBalancerHealth ?? null,
-          timeCreated: d.timeCreated ? new Date(d.timeCreated).toISOString() : "",
-        };
-      });
-      return c.json({ item, region });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+  app.get("/api/cfgs/:id/nlbs/:nlbId", withCfg(async (c, row) => {
+    const { region, compartment } = resolveScope(c, row);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const nlb = createNlbClient(clients, common);
+    const nlbId = c.req.param("nlbId");
+    const item = await runTraced(traceFor(c, row.id), async () => {
+      const [detailResp, healthResp] = await Promise.all([
+        nlb.getNetworkLoadBalancer({ networkLoadBalancerId: nlbId }),
+        nlb.getNetworkLoadBalancerHealth({ networkLoadBalancerId: nlbId }).catch(() => null),
+      ]);
+      const d = detailResp.networkLoadBalancer;
+      if (!d) throw new Error("网络负载均衡器不存在");
+      const ips = extractNlbIps(d);
+      return {
+        id: d.id,
+        name: d.displayName ?? "",
+        state: d.lifecycleState ?? "",
+        isPrivate: !!d.isPrivate,
+        nlbIpVersion: d.nlbIpVersion ?? "IPV4",
+        subnetId: d.subnetId ?? "",
+        publicIpv4: ips.publicIpv4,
+        privateIpv4: ips.privateIpv4,
+        publicIpv6: ips.publicIpv6,
+        ipAddresses: ips.allIps,
+        listeners: d.listeners ?? {},
+        backendSets: d.backendSets ?? {},
+        health: healthResp?.networkLoadBalancerHealth ?? null,
+        timeCreated: d.timeCreated ? new Date(d.timeCreated).toISOString() : "",
+      };
+    });
+    return c.json({ item, region });
+  }));
 
-  app.post("/api/cfgs/:id/nlbs", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/nlbs", withCfg(async (c, row) => {
     const body = await c.req.json().catch(() => ({}));
     const displayName = String(body.displayName ?? "").trim();
     const subnetId = String(body.subnetId ?? "").trim();
@@ -609,123 +538,105 @@ export function registerNetworkExt(app, deps) {
     if (listenPort === null) return badRequest("监听端口须为 0-65535（0 表示任意端口）");
     if (healthPort === null) return badRequest("健康检查 TCP 端口须为 1-65535（不能填 0）");
 
-    try {
-      const { region, compartment } = resolveScope(c, row, body);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const nlb = createNlbClient(clients, common);
-      const details = buildInlineNlbDetails({
-        compartmentId: clients.compartmentId,
-        displayName,
-        subnetId,
-        isPrivate: body.isPrivate === true,
-        enableIpv6,
-        subnetIpv6Cidr,
-        protocol,
-        listenPort,
-        healthPort,
-        isPreserveSource: body.isPreserveSource === true,
-        isFailOpen: body.isFailOpen !== false,
-        backendIp,
-        backendIpv6,
-      });
-      const created = await runTraced(traceFor(c, row.id), () =>
-        nlb.createNetworkLoadBalancer({ createNetworkLoadBalancerDetails: details })
-      );
-      return c.json({ item: created.networkLoadBalancer, opcWorkRequestId: created.opcWorkRequestId });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+    const { region, compartment } = resolveScope(c, row, body);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const nlb = createNlbClient(clients, common);
+    const details = buildInlineNlbDetails({
+      compartmentId: clients.compartmentId,
+      displayName,
+      subnetId,
+      isPrivate: body.isPrivate === true,
+      enableIpv6,
+      subnetIpv6Cidr,
+      protocol,
+      listenPort,
+      healthPort,
+      isPreserveSource: body.isPreserveSource === true,
+      isFailOpen: body.isFailOpen !== false,
+      backendIp,
+      backendIpv6,
+    });
+    const created = await runTraced(traceFor(c, row.id), () =>
+      nlb.createNetworkLoadBalancer({ createNetworkLoadBalancerDetails: details })
+    );
+    return c.json({ item: created.networkLoadBalancer, opcWorkRequestId: created.opcWorkRequestId });
+  }));
 
-  app.delete("/api/cfgs/:id/nlbs/:nlbId", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
-    try {
-      const { region, compartment } = resolveScope(c, row);
-      const clients = await clientsFor(c.env, row, region, compartment);
-      const nlb = createNlbClient(clients, common);
-      const res = await runTraced(traceFor(c, row.id), () =>
-        nlb.deleteNetworkLoadBalancer({ networkLoadBalancerId: c.req.param("nlbId") })
-      );
-      return c.json({ ok: true, opcWorkRequestId: res.opcWorkRequestId });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+  app.delete("/api/cfgs/:id/nlbs/:nlbId", withCfg(async (c, row) => {
+    const { region, compartment } = resolveScope(c, row);
+    const clients = await clientsFor(c.env, row, region, compartment);
+    const nlb = createNlbClient(clients, common);
+    const res = await runTraced(traceFor(c, row.id), () =>
+      nlb.deleteNetworkLoadBalancer({ networkLoadBalancerId: c.req.param("nlbId") })
+    );
+    return c.json({ ok: true, opcWorkRequestId: res.opcWorkRequestId });
+  }));
 
   // -------------------------------------------------------------------------
   // 4) 区域目录与 Home Region 强确认区域订阅
   // -------------------------------------------------------------------------
-  app.get("/api/cfgs/:id/region-catalog", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
-    try {
-      const clients = await clientsFor(c.env, row);
-      const data = await runTraced(traceFor(c, row.id), async () => {
-        const [allResp, subResp] = await Promise.all([
-          clients.identity.listRegions({}),
-          clients.identity.listRegionSubscriptions({ tenancyId: row.tenancy_ocid }),
-        ]);
-        const subscribed = (subResp.items ?? [])
-          .filter((r) => (r.status ?? "").toUpperCase() !== "INACTIVE")
-          .map((r) => ({
-            regionName: r.regionName ?? "",
-            regionKey: r.regionKey ?? "",
-            status: (r.status ?? "READY").toUpperCase(),
-            isHomeRegion: !!r.isHomeRegion,
-          }))
-          .filter((r) => r.regionName);
-        const subSet = new Set(subscribed.map((r) => r.regionName));
-        const available = (allResp.items ?? [])
-          .map((r) => ({ regionName: r.name ?? "", regionKey: r.key ?? "" }))
-          .filter((r) => r.regionName && !subSet.has(r.regionName))
-          .sort((a, b) => a.regionName.localeCompare(b.regionName));
-        const homeRegion = subscribed.find((r) => r.isHomeRegion)?.regionName || row.region;
-        const readyRegions = subscribed.filter((r) => r.status === "READY").map((r) => r.regionName);
+  app.get("/api/cfgs/:id/region-catalog", withCfg(async (c, row) => {
+    const clients = await clientsFor(c.env, row);
+    const data = await runTraced(traceFor(c, row.id), async () => {
+      const [allResp, subResp] = await Promise.all([
+        clients.identity.listRegions({}),
+        clients.identity.listRegionSubscriptions({ tenancyId: row.tenancy_ocid }),
+      ]);
+      const subscribed = (subResp.items ?? [])
+        .filter((r) => (r.status ?? "").toUpperCase() !== "INACTIVE")
+        .map((r) => ({
+          regionName: r.regionName ?? "",
+          regionKey: r.regionKey ?? "",
+          status: (r.status ?? "READY").toUpperCase(),
+          isHomeRegion: !!r.isHomeRegion,
+        }))
+        .filter((r) => r.regionName);
+      const subSet = new Set(subscribed.map((r) => r.regionName));
+      const available = (allResp.items ?? [])
+        .map((r) => ({ regionName: r.name ?? "", regionKey: r.key ?? "" }))
+        .filter((r) => r.regionName && !subSet.has(r.regionName))
+        .sort((a, b) => a.regionName.localeCompare(b.regionName));
+      const homeRegion = subscribed.find((r) => r.isHomeRegion)?.regionName || row.region;
+      const readyRegions = subscribed.filter((r) => r.status === "READY").map((r) => r.regionName);
 
-        // 增量自愈：若 OCI 已返回新增订阅区域但 D1 oci_cfg.regions 尚未包含（如被早期缓存覆盖或在控制台订阅），只增不减补齐
-        let cachedRegions = [];
-        try {
-          const parsed = JSON.parse(row.regions || "[]");
-          if (Array.isArray(parsed)) cachedRegions = parsed.filter(Boolean);
-        } catch {}
-        const cachedSet = new Set(cachedRegions);
-        const activeNames = subscribed.map((r) => r.regionName).filter(Boolean);
-        const missing = activeNames.filter((n) => !cachedSet.has(n));
-        if (missing.length > 0) {
-          const merged = [...cachedRegions];
-          if (row.region && !cachedSet.has(row.region)) {
-            merged.unshift(row.region);
-            cachedSet.add(row.region);
-          }
-          for (const n of missing) {
-            if (!cachedSet.has(n)) {
-              merged.push(n);
-              cachedSet.add(n);
-            }
-          }
-          await c.env.DB.prepare("UPDATE oci_cfg SET regions = ?, updated_at = ? WHERE id = ?")
-            .bind(JSON.stringify(merged), nowIso(), row.id)
-            .run();
+      // 增量自愈：若 OCI 已返回新增订阅区域但 D1 oci_cfg.regions 尚未包含（如被早期缓存覆盖或在控制台订阅），只增不减补齐
+      let cachedRegions = [];
+      try {
+        const parsed = JSON.parse(row.regions || "[]");
+        if (Array.isArray(parsed)) cachedRegions = parsed.filter(Boolean);
+      } catch {}
+      const cachedSet = new Set(cachedRegions);
+      const activeNames = subscribed.map((r) => r.regionName).filter(Boolean);
+      const missing = activeNames.filter((n) => !cachedSet.has(n));
+      if (missing.length > 0) {
+        const merged = [...cachedRegions];
+        if (row.region && !cachedSet.has(row.region)) {
+          merged.unshift(row.region);
+          cachedSet.add(row.region);
         }
+        for (const n of missing) {
+          if (!cachedSet.has(n)) {
+            merged.push(n);
+            cachedSet.add(n);
+          }
+        }
+        await c.env.DB.prepare("UPDATE oci_cfg SET regions = ?, updated_at = ? WHERE id = ?")
+          .bind(JSON.stringify(merged), nowIso(), row.id)
+          .run();
+      }
 
-        return {
-          subscribed,
-          available,
-          homeRegion,
-          readyCount: readyRegions.length,
-          totalSubscribed: subscribed.length,
-        };
-      });
-      return c.json(data);
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+      return {
+        subscribed,
+        available,
+        homeRegion,
+        readyCount: readyRegions.length,
+        totalSubscribed: subscribed.length,
+      };
+    });
+    return c.json(data);
+  }));
 
-  app.post("/api/cfgs/:id/region-subscriptions", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/region-subscriptions", withCfg(async (c, row) => {
     const body = await c.req.json().catch(() => ({}));
     const regionName = String(body.regionName ?? "").trim();
     const confirmRegion = String(body.confirmRegion ?? "").trim();
@@ -733,52 +644,48 @@ export function registerNetworkExt(app, deps) {
     if (confirmRegion !== regionName) {
       return badRequest(`二次确认不匹配：请完整输入目标区域代码「${regionName}」`);
     }
-    try {
-      const baseClients = await clientsFor(c.env, row);
-      const result = await runTraced(traceFor(c, row.id), async () => {
-        const [allResp, subResp] = await Promise.all([
-          baseClients.identity.listRegions({}),
-          baseClients.identity.listRegionSubscriptions({ tenancyId: row.tenancy_ocid }),
-        ]);
-        const subs = subResp.items ?? [];
-        const existing = subs.find(
-          (r) => r.regionName === regionName && (r.status ?? "").toUpperCase() !== "INACTIVE"
-        );
-        if (existing) {
-          throw new Error(`区域 ${regionName} 已订阅（当前状态：${existing.status ?? "READY"}）`);
-        }
-        const target = (allResp.items ?? []).find((r) => r.name === regionName);
-        if (!target?.key) {
-          throw new Error(`未找到可订阅区域 ${regionName}`);
-        }
-        const homeRegion = subs.find((r) => r.isHomeRegion)?.regionName || row.region;
-        const homeClients = await clientsFor(c.env, row, homeRegion);
-        const created = await homeClients.identity.createRegionSubscription({
-          tenancyId: row.tenancy_ocid,
-          createRegionSubscriptionDetails: { regionKey: target.key },
-        });
-        const item = created.regionSubscription ?? {
-          regionKey: target.key,
-          regionName,
-          status: "IN_PROGRESS",
-          isHomeRegion: false,
-        };
-        const activeNames = subs
-          .filter((r) => (r.status ?? "").toUpperCase() !== "INACTIVE")
-          .map((r) => r.regionName)
-          .filter(Boolean);
-        if (!activeNames.includes(regionName)) activeNames.push(regionName);
-        if (row.region && !activeNames.includes(row.region)) activeNames.unshift(row.region);
-        await c.env.DB.prepare("UPDATE oci_cfg SET regions = ?, updated_at = ? WHERE id = ?")
-          .bind(JSON.stringify(activeNames), nowIso(), row.id)
-          .run();
-        return { item, homeRegion };
+    const baseClients = await clientsFor(c.env, row);
+    const result = await runTraced(traceFor(c, row.id), async () => {
+      const [allResp, subResp] = await Promise.all([
+        baseClients.identity.listRegions({}),
+        baseClients.identity.listRegionSubscriptions({ tenancyId: row.tenancy_ocid }),
+      ]);
+      const subs = subResp.items ?? [];
+      const existing = subs.find(
+        (r) => r.regionName === regionName && (r.status ?? "").toUpperCase() !== "INACTIVE"
+      );
+      if (existing) {
+        throw new Error(`区域 ${regionName} 已订阅（当前状态：${existing.status ?? "READY"}）`);
+      }
+      const target = (allResp.items ?? []).find((r) => r.name === regionName);
+      if (!target?.key) {
+        throw new Error(`未找到可订阅区域 ${regionName}`);
+      }
+      const homeRegion = subs.find((r) => r.isHomeRegion)?.regionName || row.region;
+      const homeClients = await clientsFor(c.env, row, homeRegion);
+      const created = await homeClients.identity.createRegionSubscription({
+        tenancyId: row.tenancy_ocid,
+        createRegionSubscriptionDetails: { regionKey: target.key },
       });
-      return c.json(result);
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+      const item = created.regionSubscription ?? {
+        regionKey: target.key,
+        regionName,
+        status: "IN_PROGRESS",
+        isHomeRegion: false,
+      };
+      const activeNames = subs
+        .filter((r) => (r.status ?? "").toUpperCase() !== "INACTIVE")
+        .map((r) => r.regionName)
+        .filter(Boolean);
+      if (!activeNames.includes(regionName)) activeNames.push(regionName);
+      if (row.region && !activeNames.includes(row.region)) activeNames.unshift(row.region);
+      await c.env.DB.prepare("UPDATE oci_cfg SET regions = ?, updated_at = ? WHERE id = ?")
+        .bind(JSON.stringify(activeNames), nowIso(), row.id)
+        .run();
+      return { item, homeRegion };
+    });
+    return c.json(result);
+  }));
 
   // -------------------------------------------------------------------------
   // 5) 跨区 NLB 组网 5+4 幂等状态机、D1 引用保护与 Cloudflare DNS 联动
@@ -1750,20 +1657,16 @@ export function registerNetworkExt(app, deps) {
     return { item: publicRelay(relayRow), done: true, waitMs: 0 };
   }
 
-  app.get("/api/cfgs/:id/relays", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.get("/api/cfgs/:id/relays", withCfg(async (c, row) => {
     const res = await c.env.DB.prepare(
       "SELECT * FROM nlb_relay WHERE cfg_id = ? ORDER BY created_at DESC"
     )
       .bind(row.id)
       .all();
     return c.json({ items: (res.results ?? []).map(publicRelay) });
-  });
+  }));
 
-  app.post("/api/cfgs/:id/relays", async (c) => {
-    const { row, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/relays", withCfg(async (c, row) => {
     const body = await c.req.json().catch(() => ({}));
     const regionA = String(body.regionA ?? "").trim();
     const regionB = String(body.regionB ?? "").trim();
@@ -1831,11 +1734,9 @@ export function registerNetworkExt(app, deps) {
     } catch (e) {
       return Response.json({ error: errorMessage(e) }, { status: 400 });
     }
-  });
+  }));
 
-  app.post("/api/cfgs/:id/relays/:relayId/step", async (c) => {
-    const { row: cfgRow, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/relays/:relayId/step", withCfg(async (c, cfgRow) => {
     const relayId = c.req.param("relayId");
     const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
       .bind(relayId, cfgRow.id)
@@ -1901,11 +1802,9 @@ export function registerNetworkExt(app, deps) {
         .run()
         .catch(() => {});
     }
-  });
+  }));
 
-  app.post("/api/cfgs/:id/relays/:relayId/retry", async (c) => {
-    const { row: cfgRow, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/relays/:relayId/retry", withCfg(async (c, cfgRow) => {
     const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
       .bind(c.req.param("relayId"), cfgRow.id)
       .first();
@@ -1928,11 +1827,9 @@ export function registerNetworkExt(app, deps) {
       lastError: null,
     });
     return c.json({ item: publicRelay(updated) });
-  });
+  }));
 
-  app.post("/api/cfgs/:id/relays/:relayId/refresh", async (c) => {
-    const { row: cfgRow, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/relays/:relayId/refresh", withCfg(async (c, cfgRow) => {
     const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
       .bind(c.req.param("relayId"), cfgRow.id)
       .first();
@@ -1943,50 +1840,44 @@ export function registerNetworkExt(app, deps) {
     }
     const state = parseState(relayRow.state_json);
     const compA = state.config?.compartmentId || cfgRow.compartment_id || cfgRow.tenancy_ocid;
-    try {
-      const live = await runTraced(traceFor(c, cfgRow.id), async () => {
-        const [clientsA, clientsBNet] = await Promise.all([
-          clientsFor(c.env, cfgRow, relayRow.region_a, compA),
-          clientsFor(c.env, cfgRow, relayRow.region_b, state.b?.vcnCompartmentId || compA),
-        ]);
-        const nlbA = createNlbClient(clientsA, common);
-        const [rpcBResp, nlbDetailResp, nlbHealthResp] = await Promise.all([
-          state.b?.rpcId
-            ? clientsBNet.vnet.getRemotePeeringConnection({ remotePeeringConnectionId: state.b.rpcId }).catch(() => null)
-            : Promise.resolve(null),
-          state.a?.nlbId
-            ? nlbA.getNetworkLoadBalancer({ networkLoadBalancerId: state.a.nlbId }).catch(() => null)
-            : Promise.resolve(null),
-          state.a?.nlbId
-            ? nlbA.getNetworkLoadBalancerHealth({ networkLoadBalancerId: state.a.nlbId }).catch(() => null)
-            : Promise.resolve(null),
-        ]);
-        const nlbObj = nlbDetailResp?.networkLoadBalancer || null;
-        const ips = nlbObj ? extractNlbIps(nlbObj) : { publicIpv4: relayRow.nlb_public_ipv4 || "", publicIpv6: relayRow.nlb_public_ipv6 || "" };
-        return {
-          checkedAt: nowIso(),
-          rpcPeeringStatus: rpcBResp?.remotePeeringConnection?.peeringStatus || "UNKNOWN",
-          nlbState: nlbObj?.lifecycleState || "UNKNOWN",
-          publicIpv4: ips.publicIpv4,
-          publicIpv6: ips.publicIpv6,
-          health: nlbHealthResp?.networkLoadBalancerHealth || null,
-        };
-      });
-      state.live = live;
-      const updated = await saveRelay(c.env, relayRow, {
-        nlbPublicIpv4: live.publicIpv4 || relayRow.nlb_public_ipv4,
-        nlbPublicIpv6: live.publicIpv6 || relayRow.nlb_public_ipv6,
-        state,
-      });
-      return c.json({ item: publicRelay(updated), live });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  });
+    const live = await runTraced(traceFor(c, cfgRow.id), async () => {
+      const [clientsA, clientsBNet] = await Promise.all([
+        clientsFor(c.env, cfgRow, relayRow.region_a, compA),
+        clientsFor(c.env, cfgRow, relayRow.region_b, state.b?.vcnCompartmentId || compA),
+      ]);
+      const nlbA = createNlbClient(clientsA, common);
+      const [rpcBResp, nlbDetailResp, nlbHealthResp] = await Promise.all([
+        state.b?.rpcId
+          ? clientsBNet.vnet.getRemotePeeringConnection({ remotePeeringConnectionId: state.b.rpcId }).catch(() => null)
+          : Promise.resolve(null),
+        state.a?.nlbId
+          ? nlbA.getNetworkLoadBalancer({ networkLoadBalancerId: state.a.nlbId }).catch(() => null)
+          : Promise.resolve(null),
+        state.a?.nlbId
+          ? nlbA.getNetworkLoadBalancerHealth({ networkLoadBalancerId: state.a.nlbId }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const nlbObj = nlbDetailResp?.networkLoadBalancer || null;
+      const ips = nlbObj ? extractNlbIps(nlbObj) : { publicIpv4: relayRow.nlb_public_ipv4 || "", publicIpv6: relayRow.nlb_public_ipv6 || "" };
+      return {
+        checkedAt: nowIso(),
+        rpcPeeringStatus: rpcBResp?.remotePeeringConnection?.peeringStatus || "UNKNOWN",
+        nlbState: nlbObj?.lifecycleState || "UNKNOWN",
+        publicIpv4: ips.publicIpv4,
+        publicIpv6: ips.publicIpv6,
+        health: nlbHealthResp?.networkLoadBalancerHealth || null,
+      };
+    });
+    state.live = live;
+    const updated = await saveRelay(c.env, relayRow, {
+      nlbPublicIpv4: live.publicIpv4 || relayRow.nlb_public_ipv4,
+      nlbPublicIpv6: live.publicIpv6 || relayRow.nlb_public_ipv6,
+      state,
+    });
+    return c.json({ item: publicRelay(updated), live });
+  }));
 
-  app.post("/api/cfgs/:id/relays/:relayId/rotate-ip", async (c) => {
-    const { row: cfgRow, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/relays/:relayId/rotate-ip", withCfg(async (c, cfgRow) => {
     const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
       .bind(c.req.param("relayId"), cfgRow.id)
       .first();
@@ -2011,11 +1902,9 @@ export function registerNetworkExt(app, deps) {
       lastError: null,
     });
     return c.json({ item: publicRelay(updated) });
-  });
+  }));
 
-  app.post("/api/cfgs/:id/relays/:relayId/health-port", async (c) => {
-    const { row: cfgRow, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/relays/:relayId/health-port", withCfg(async (c, cfgRow) => {
     const relayId = c.req.param("relayId");
     const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
       .bind(relayId, cfgRow.id)
@@ -2108,11 +1997,9 @@ export function registerNetworkExt(app, deps) {
         .run()
         .catch(() => {});
     }
-  });
+  }));
 
-  app.post("/api/cfgs/:id/relays/:relayId/dns", async (c) => {
-    const { row: cfgRow, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/relays/:relayId/dns", withCfg(async (c, cfgRow) => {
     const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
       .bind(c.req.param("relayId"), cfgRow.id)
       .first();
@@ -2136,76 +2023,70 @@ export function registerNetworkExt(app, deps) {
     }
     if (!targets.length) return badRequest("该链路尚无可用的 NLB 公网 IP，无法同步 DNS");
 
-    try {
-      const token = (await sysGet(c.env, "dns.cf_token"))?.trim();
-      if (!token) return badRequest("请先在「系统设置」中配置 Cloudflare API Token");
-      const state = parseState(relayRow.state_json);
-      const prevDns = state.dns || null;
-      const prevCreatedIds = new Set(
-        (prevDns?.records ?? []).filter((r) => r?.createdByRelay && r?.id).map((r) => r.id)
+    const token = (await sysGet(c.env, "dns.cf_token"))?.trim();
+    if (!token) return badRequest("请先在「系统设置」中配置 Cloudflare API Token");
+    const state = parseState(relayRow.state_json);
+    const prevDns = state.dns || null;
+    const prevCreatedIds = new Set(
+      (prevDns?.records ?? []).filter((r) => r?.createdByRelay && r?.id).map((r) => r.id)
+    );
+    const zoneId = await resolveZoneId(token, record, body.zoneId);
+    const synced = [];
+    for (const t of targets) {
+      const listed = await listDnsRecords(token, zoneId, 1, 50, t.type, record);
+      const existing = (listed.items ?? []).find(
+        (x) => x.type === t.type && x.name.toLowerCase() === record.toLowerCase()
       );
-      const zoneId = await resolveZoneId(token, record, body.zoneId);
-      const synced = [];
-      for (const t of targets) {
-        const listed = await listDnsRecords(token, zoneId, 1, 50, t.type, record);
-        const existing = (listed.items ?? []).find(
-          (x) => x.type === t.type && x.name.toLowerCase() === record.toLowerCase()
-        );
-        if (existing?.id) {
-          const upd = await updateDnsRecord(token, zoneId, existing.id, {
-            type: t.type,
-            name: record,
-            content: t.ip,
-            ttl: 1,
-            proxied,
-          });
-          const recId = upd?.id || existing.id;
-          synced.push({
-            id: recId,
-            type: t.type,
-            ip: t.ip,
-            action: "updated",
-            createdByRelay: prevCreatedIds.has(existing.id),
-          });
-        } else {
-          const created = await createDnsRecord(token, zoneId, {
-            type: t.type,
-            name: record,
-            content: t.ip,
-            ttl: 1,
-            proxied,
-          });
-          synced.push({ id: created?.id || "", type: t.type, ip: t.ip, action: "created", createdByRelay: true });
-        }
+      if (existing?.id) {
+        const upd = await updateDnsRecord(token, zoneId, existing.id, {
+          type: t.type,
+          name: record,
+          content: t.ip,
+          ttl: 1,
+          proxied,
+        });
+        const recId = upd?.id || existing.id;
+        synced.push({
+          id: recId,
+          type: t.type,
+          ip: t.ip,
+          action: "updated",
+          createdByRelay: prevCreatedIds.has(existing.id),
+        });
+      } else {
+        const created = await createDnsRecord(token, zoneId, {
+          type: t.type,
+          name: record,
+          content: t.ip,
+          ttl: 1,
+          proxied,
+        });
+        synced.push({ id: created?.id || "", type: t.type, ip: t.ip, action: "created", createdByRelay: true });
       }
-      const nextIdSet = new Set(synced.map((x) => x.id).filter(Boolean));
-      if (prevDns?.zoneId && prevCreatedIds.size) {
-        for (const oldId of prevCreatedIds) {
-          if (!nextIdSet.has(oldId)) {
-            await deleteDnsRecord(token, prevDns.zoneId, oldId).catch(() => {});
-          }
-        }
-      }
-      const recordIds = [...nextIdSet];
-      state.dns = {
-        record,
-        zoneId,
-        proxied,
-        records: synced,
-        recordIds,
-        createdByRelay: synced.length > 0 && synced.every((x) => x.createdByRelay),
-        updatedAt: nowIso(),
-      };
-      const updated = await saveRelay(c.env, relayRow, { state });
-      return c.json({ item: publicRelay(updated), dns: state.dns });
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
     }
-  });
+    const nextIdSet = new Set(synced.map((x) => x.id).filter(Boolean));
+    if (prevDns?.zoneId && prevCreatedIds.size) {
+      for (const oldId of prevCreatedIds) {
+        if (!nextIdSet.has(oldId)) {
+          await deleteDnsRecord(token, prevDns.zoneId, oldId).catch(() => {});
+        }
+      }
+    }
+    const recordIds = [...nextIdSet];
+    state.dns = {
+      record,
+      zoneId,
+      proxied,
+      records: synced,
+      recordIds,
+      createdByRelay: synced.length > 0 && synced.every((x) => x.createdByRelay),
+      updatedAt: nowIso(),
+    };
+    const updated = await saveRelay(c.env, relayRow, { state });
+    return c.json({ item: publicRelay(updated), dns: state.dns });
+  }));
 
-  app.post("/api/cfgs/:id/relays/:relayId/teardown", async (c) => {
-    const { row: cfgRow, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.post("/api/cfgs/:id/relays/:relayId/teardown", withCfg(async (c, cfgRow) => {
     const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
       .bind(c.req.param("relayId"), cfgRow.id)
       .first();
@@ -2226,11 +2107,9 @@ export function registerNetworkExt(app, deps) {
       lastError: null,
     });
     return c.json({ item: publicRelay(updated) });
-  });
+  }));
 
-  app.delete("/api/cfgs/:id/relays/:relayId", async (c) => {
-    const { row: cfgRow, resp } = await requireCfg(c);
-    if (resp) return resp;
+  app.delete("/api/cfgs/:id/relays/:relayId", withCfg(async (c, cfgRow) => {
     const relayRow = await c.env.DB.prepare("SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?")
       .bind(c.req.param("relayId"), cfgRow.id)
       .first();
@@ -2253,5 +2132,5 @@ export function registerNetworkExt(app, deps) {
       .bind(relayRow.id, cfgRow.id)
       .run();
     return c.json({ ok: true });
-  });
+  }));
 }

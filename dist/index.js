@@ -203635,6 +203635,19 @@ function errorMessage(e) {
   return classified.message || String(e);
 }
 __name(errorMessage, "errorMessage");
+// 所有 /api/cfgs/:id/... 接口共用：先查配置（没有就 404），处理过程中抛出的错误统一转成 400
+function withCfg(handler) {
+  return async (c) => {
+    const row = await getCfg(c.env, c.req.param("id"));
+    if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+    try {
+      return await handler(c, row);
+    } catch (e) {
+      return Response.json({ error: errorMessage(e) }, { status: 400 });
+    }
+  };
+}
+__name(withCfg, "withCfg");
 function safeWaitUntil(c, promise) {
   const guarded = Promise.resolve(promise).catch((err) => {
     console.error("[waitUntil]", err?.message ?? err);
@@ -204301,27 +204314,19 @@ app.post("/api/cfgs", async (c) => {
   const row = await getCfg(c.env, id);
   return c.json({ item: row ? publicCfg(row) : null });
 });
-app.post("/api/cfgs/:id/plan-type", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const clients = await clientsFor(c.env, row);
-    const plan = await runTraced(traceFor(c, row.id), () => getPlanType(clients));
-    if (!plan) return badRequest("\u672A\u80FD\u83B7\u53D6\u5957\u9910\u7C7B\u578B\uFF1A\u8BE5 API Key \u53EF\u80FD\u6CA1\u6709 OSP Gateway\uFF08\u8BA2\u9605\u4FE1\u606F\uFF09\u6743\u9650");
-    await c.env.DB.prepare("UPDATE oci_cfg SET plan_type = ?, updated_at = ? WHERE id = ?").bind(plan.planType, nowIso(), row.id).run();
-    return c.json({ planType: plan.planType, accountType: plan.accountType });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
+app.post("/api/cfgs/:id/plan-type", withCfg(async (c, row) => {
+  const clients = await clientsFor(c.env, row);
+  const plan = await runTraced(traceFor(c, row.id), () => getPlanType(clients));
+  if (!plan) return badRequest("\u672A\u80FD\u83B7\u53D6\u5957\u9910\u7C7B\u578B\uFF1A\u8BE5 API Key \u53EF\u80FD\u6CA1\u6709 OSP Gateway\uFF08\u8BA2\u9605\u4FE1\u606F\uFF09\u6743\u9650");
+  await c.env.DB.prepare("UPDATE oci_cfg SET plan_type = ?, updated_at = ? WHERE id = ?").bind(plan.planType, nowIso(), row.id).run();
+  return c.json({ planType: plan.planType, accountType: plan.accountType });
+}));
 app.get("/api/cfgs/:id", async (c) => {
   const row = await c.env.DB.prepare(`${CFG_SELECT} WHERE c.id = ?`).bind(c.req.param("id")).first();
   if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
   return c.json({ item: publicCfg(row) });
 });
-app.patch("/api/cfgs/:id", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+app.patch("/api/cfgs/:id", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const sets = [];
   const values = [];
@@ -204349,7 +204354,7 @@ app.patch("/api/cfgs/:id", async (c) => {
   values.push(nowIso(), row.id);
   await c.env.DB.prepare(`UPDATE oci_cfg SET ${sets.join(", ")} WHERE id = ?`).bind(...values).run();
   return c.json({ ok: true });
-});
+}));
 app.delete("/api/cfgs/:id", async (c) => {
   const id = c.req.param("id");
   // 中转链路记录是云上资源的唯一账本，没拆完就删配置会让这些资源再也无法从面板清理
@@ -204365,9 +204370,7 @@ app.delete("/api/cfgs/:id", async (c) => {
   return c.json({ ok: true });
 });
 var sleep = /* @__PURE__ */ __name((ms) => new Promise((r) => setTimeout(r, ms)), "sleep");
-app.post("/api/cfgs/:id/check", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+app.post("/api/cfgs/:id/check", withCfg(async (c, row) => {
   const persist = /* @__PURE__ */ __name(async (status, error) => {
     await c.env.DB.prepare(
       "UPDATE oci_cfg SET status = ?, last_error = ?, last_checked_at = ?, updated_at = ? WHERE id = ?"
@@ -204441,21 +204444,13 @@ app.post("/api/cfgs/:id/check", async (c) => {
       { status: fatal ? 400 : 503 }
     );
   }
-});
-app.get("/api/cfgs/:id/compartments", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const clients = await clientsFor(c.env, row, c.req.query("region") || row.region);
-    const items = await runTraced(traceFor(c, row.id), () => listCompartments(clients));
-    return c.json({ items, defaultId: row.compartment_id || row.tenancy_ocid });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/regions", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+}));
+app.get("/api/cfgs/:id/compartments", withCfg(async (c, row) => {
+  const clients = await clientsFor(c.env, row, c.req.query("region") || row.region);
+  const items = await runTraced(traceFor(c, row.id), () => listCompartments(clients));
+  return c.json({ items, defaultId: row.compartment_id || row.tenancy_ocid });
+}));
+app.get("/api/cfgs/:id/regions", withCfg(async (c, row) => {
   const cached2 = parseRegions(row.regions);
   if (cached2.length && c.req.query("refresh") !== "1") {
     return c.json({ items: cached2, cached: true });
@@ -204469,101 +204464,71 @@ app.get("/api/cfgs/:id/regions", async (c) => {
   } catch (e) {
     return c.json({ items: cached2.length ? cached2 : [row.region], cached: true, error: errorMessage(e) });
   }
-});
-app.get("/api/cfgs/:id/instances", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const region = c.req.query("region") || row.region;
-    const ad = c.req.query("ad") || "";
-    const compartment = reqCompartment(c);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const items = await runTraced(
-      traceFor(c, row.id),
-      () => listInstances(clients, { availabilityDomain: ad || void 0 })
-    );
-    return c.json({ items, region, ad, compartment: clients.compartmentId });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/instances/:iid/action", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+}));
+app.get("/api/cfgs/:id/instances", withCfg(async (c, row) => {
+  const region = c.req.query("region") || row.region;
+  const ad = c.req.query("ad") || "";
+  const compartment = reqCompartment(c);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const items = await runTraced(
+    traceFor(c, row.id),
+    () => listInstances(clients, { availabilityDomain: ad || void 0 })
+  );
+  return c.json({ items, region, ad, compartment: clients.compartmentId });
+}));
+app.post("/api/cfgs/:id/instances/:iid/action", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const action = (body.action ?? "").toUpperCase();
   if (!["START", "STOP", "RESET", "SOFTRESET", "SOFTSTOP"].includes(action)) return badRequest("\u4E0D\u652F\u6301\u7684\u64CD\u4F5C");
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    await runTraced(traceFor(c, row.id), () => instanceAction(clients, c.req.param("iid"), action));
-    return c.json({ ok: true });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.delete("/api/cfgs/:id/instances/:iid", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  await runTraced(traceFor(c, row.id), () => instanceAction(clients, c.req.param("iid"), action));
+  return c.json({ ok: true });
+}));
+app.delete("/api/cfgs/:id/instances/:iid", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const preserve = c.req.query("preserveBootVolume") === "1";
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    await runTraced(traceFor(c, row.id), () => terminateInstance(clients, c.req.param("iid"), preserve));
-    return c.json({ ok: true });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/instances/:iid", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const { region, compartment } = resolveScope(c, row);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const item = await runTraced(traceFor(c, row.id), () => getInstanceDetail(clients, c.req.param("iid")));
-    return c.json({ item });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/instances/:iid/change-ip", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  await runTraced(traceFor(c, row.id), () => terminateInstance(clients, c.req.param("iid"), preserve));
+  return c.json({ ok: true });
+}));
+app.get("/api/cfgs/:id/instances/:iid", withCfg(async (c, row) => {
+  const { region, compartment } = resolveScope(c, row);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const item = await runTraced(traceFor(c, row.id), () => getInstanceDetail(clients, c.req.param("iid")));
+  return c.json({ item });
+}));
+app.post("/api/cfgs/:id/instances/:iid/change-ip", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const cidrs = (body.cidrList ?? []).map((x) => String(x).trim()).filter(Boolean);
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const result = await runTraced(
+    traceFor(c, row.id),
+    () => changePublicIp(clients, c.req.param("iid"), cidrs)
+  );
+  const displayName = await getInstanceDisplayName(clients, c.req.param("iid"));
+  await notifyIpChanged(c.env, {
+    region,
+    cfgName: row.name,
+    instance: displayName || c.req.param("iid"),
+    instanceId: c.req.param("iid"),
+    ip: result.ip,
+    version: "ipv4"
+  });
+  const dnsBody = body.dns;
+  if (!dnsBody?.record?.trim()) return c.json({ ...result, dns: null });
   try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const result = await runTraced(
-      traceFor(c, row.id),
-      () => changePublicIp(clients, c.req.param("iid"), cidrs)
-    );
-    const displayName = await getInstanceDisplayName(clients, c.req.param("iid"));
-    await notifyIpChanged(c.env, {
-      region,
-      cfgName: row.name,
-      instance: displayName || c.req.param("iid"),
-      instanceId: c.req.param("iid"),
-      ip: result.ip,
-      version: "ipv4"
+    const dns = await syncDnsRecord(c.env, dnsBody.record, result.ip, {
+      zoneId: dnsBody.zoneId,
+      proxied: dnsBody.proxied === true
     });
-    const dnsBody = body.dns;
-    if (!dnsBody?.record?.trim()) return c.json({ ...result, dns: null });
-    try {
-      const dns = await syncDnsRecord(c.env, dnsBody.record, result.ip, {
-        zoneId: dnsBody.zoneId,
-        proxied: dnsBody.proxied === true
-      });
-      return c.json({ ...result, dns });
-    } catch (e) {
-      return c.json({ ...result, dns: { error: e?.message ?? String(e) } });
-    }
+    return c.json({ ...result, dns });
   } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
+    return c.json({ ...result, dns: { error: e?.message ?? String(e) } });
   }
-});
+}));
 app.get("/api/oci-cidrs", async (c) => {
   const region = c.req.query("region") || c.env.DEFAULT_REGION || "ap-singapore-1";
   try {
@@ -204589,17 +204554,13 @@ app.get("/api/ip-tasks", async (c) => {
     pageSize
   });
 });
-app.get("/api/cfgs/:id/ip-tasks", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+app.get("/api/cfgs/:id/ip-tasks", withCfg(async (c, row) => {
   const { results } = await c.env.DB.prepare(
     "SELECT * FROM task WHERE cfg_id = ? AND type = 'ip' ORDER BY created_at DESC"
   ).bind(row.id).all();
   return c.json({ items: (results ?? []).map(publicTask) });
-});
-app.post("/api/cfgs/:id/ip-tasks", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+}));
+app.post("/api/cfgs/:id/ip-tasks", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   if (!body.instanceId) return badRequest("\u8BF7\u9009\u62E9\u5B9E\u4F8B");
   const { region, compartment } = resolveScope(c, row, body);
@@ -204637,7 +204598,7 @@ app.post("/api/cfgs/:id/ip-tasks", async (c) => {
     ts
   ).run();
   return c.json({ id });
-});
+}));
 app.patch("/api/ip-tasks/:tid", async (c) => {
   const id = c.req.param("tid");
   const body = await c.req.json().catch(() => ({}));
@@ -204655,57 +204616,43 @@ app.post("/api/ip-tasks/:tid/run", async (c) => {
   const result = await runIpTaskOnce(c.env, c.req.param("tid"), { force: true });
   return c.json(result);
 });
-app.post("/api/cfgs/:id/instances/:iid/change-ipv6", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+app.post("/api/cfgs/:id/instances/:iid/change-ipv6", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const result = await runTraced(traceFor(c, row.id), () => changeIpv6(clients, c.req.param("iid")));
+  const displayName = await getInstanceDisplayName(clients, c.req.param("iid"));
+  await notifyIpChanged(c.env, {
+    region,
+    cfgName: row.name,
+    instance: displayName || c.req.param("iid"),
+    instanceId: c.req.param("iid"),
+    ip: result.ip,
+    version: "ipv6"
+  });
+  const dnsBody = body.dns;
+  if (!dnsBody?.record?.trim()) return c.json({ ...result, dns: null });
   try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const result = await runTraced(traceFor(c, row.id), () => changeIpv6(clients, c.req.param("iid")));
-    const displayName = await getInstanceDisplayName(clients, c.req.param("iid"));
-    await notifyIpChanged(c.env, {
-      region,
-      cfgName: row.name,
-      instance: displayName || c.req.param("iid"),
-      instanceId: c.req.param("iid"),
-      ip: result.ip,
-      version: "ipv6"
+    const dns = await syncDnsRecord(c.env, dnsBody.record, result.ip, {
+      zoneId: dnsBody.zoneId,
+      proxied: dnsBody.proxied === true
     });
-    const dnsBody = body.dns;
-    if (!dnsBody?.record?.trim()) return c.json({ ...result, dns: null });
-    try {
-      const dns = await syncDnsRecord(c.env, dnsBody.record, result.ip, {
-        zoneId: dnsBody.zoneId,
-        proxied: dnsBody.proxied === true
-      });
-      return c.json({ ...result, dns });
-    } catch (e) {
-      return c.json({ ...result, dns: { error: e?.message ?? String(e) } });
-    }
+    return c.json({ ...result, dns });
   } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
+    return c.json({ ...result, dns: { error: e?.message ?? String(e) } });
   }
-});
-app.post("/api/cfgs/:id/instances/:iid/ipv6", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+}));
+app.post("/api/cfgs/:id/instances/:iid/ipv6", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const result = await runTraced(
-      traceFor(c, row.id),
-      () => toggleIpv6(clients, c.req.param("iid"), body.enable !== false)
-    );
-    return c.json(result);
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.patch("/api/cfgs/:id/instances/:iid/spec", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const result = await runTraced(
+    traceFor(c, row.id),
+    () => toggleIpv6(clients, c.req.param("iid"), body.enable !== false)
+  );
+  return c.json(result);
+}));
+app.patch("/api/cfgs/:id/instances/:iid/spec", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const hasOcpus = body.ocpus !== void 0 && body.ocpus !== null && body.ocpus !== "";
   const hasMem = body.memoryGb !== void 0 && body.memoryGb !== null && body.memoryGb !== "";
@@ -204714,18 +204661,14 @@ app.patch("/api/cfgs/:id/instances/:iid/spec", async (c) => {
   const memoryGb = hasMem ? parseFiniteNum(body.memoryGb, NaN) : void 0;
   if (ocpus !== void 0 && (!Number.isFinite(ocpus) || ocpus <= 0)) return badRequest("OCPU \u53C2\u6570\u4E0D\u5408\u6CD5");
   if (memoryGb !== void 0 && (!Number.isFinite(memoryGb) || memoryGb <= 0)) return badRequest("\u5185\u5B58\u53C2\u6570\u4E0D\u5408\u6CD5");
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    await runTraced(
-      traceFor(c, row.id),
-      () => updateInstanceSpec(clients, c.req.param("iid"), { ocpus, memoryGb })
-    );
-    return c.json({ ok: true });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  await runTraced(
+    traceFor(c, row.id),
+    () => updateInstanceSpec(clients, c.req.param("iid"), { ocpus, memoryGb })
+  );
+  return c.json({ ok: true });
+}));
 async function syncDnsRecord(env, record, ip, opts = {}) {
   const token = await sysGet(env, "dns.cf_token");
   if (!token) throw new Error("\u8BF7\u5148\u5728\u7CFB\u7EDF\u8BBE\u7F6E\u91CC\u586B\u5199 Cloudflare API Token");
@@ -204737,9 +204680,7 @@ async function syncDnsRecord(env, record, ip, opts = {}) {
   return { ...result, record: name };
 }
 __name(syncDnsRecord, "syncDnsRecord");
-app.post("/api/cfgs/:id/instances/:iid/dns", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+app.post("/api/cfgs/:id/instances/:iid/dns", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const record = (body.record ?? "").trim();
   if (!record) return badRequest("\u8BF7\u9009\u62E9\u8981\u66F4\u65B0\u7684\u57DF\u540D\u8BB0\u5F55");
@@ -204757,7 +204698,7 @@ app.post("/api/cfgs/:id/instances/:iid/dns", async (c) => {
   } catch (e) {
     return Response.json({ error: e?.message ?? String(e) }, { status: 400 });
   }
-});
+}));
 async function cfToken(c) {
   const token = await sysGet(c.env, "dns.cf_token");
   return token && token.trim() ? token.trim() : null;
@@ -204848,79 +204789,59 @@ app.delete("/api/cf/zones/:zid/records/:rid", async (c) => {
     return Response.json({ error: e?.message ?? String(e) }, { status: 400 });
   }
 });
-app.post("/api/cfgs/:id/traffic/data", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+app.post("/api/cfgs/:id/traffic/data", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const interval = ["1m", "60m", "1440m"].includes(body.interval || "") ? body.interval : "60m";
   if (!body.vnicId) return badRequest("\u8BF7\u9009\u62E9 VNIC");
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const data = await runTraced(
-      traceFor(c, row.id),
-      () => getTrafficData(clients, {
-        region,
-        vnicId: body.vnicId,
-        interval,
-        start: body.start || "",
-        end: body.end || ""
-      })
-    );
-    return c.json(data);
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/traffic/summary", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const data = await runTraced(
+    traceFor(c, row.id),
+    () => getTrafficData(clients, {
+      region,
+      vnicId: body.vnicId,
+      interval,
+      start: body.start || "",
+      end: body.end || ""
+    })
+  );
+  return c.json(data);
+}));
+app.post("/api/cfgs/:id/traffic/summary", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const now = /* @__PURE__ */ new Date();
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const data = await runTraced(
-      traceFor(c, row.id),
-      () => getMonthlyTraffic(clients, {
-        region,
-        year: Number(body.year ?? now.getUTCFullYear()),
-        month: Number(body.month ?? now.getUTCMonth() + 1)
-      })
-    );
-    return c.json(data);
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/cost", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const data = await runTraced(
+    traceFor(c, row.id),
+    () => getMonthlyTraffic(clients, {
+      region,
+      year: Number(body.year ?? now.getUTCFullYear()),
+      month: Number(body.month ?? now.getUTCMonth() + 1)
+    })
+  );
+  return c.json(data);
+}));
+app.post("/api/cfgs/:id/cost", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const now = /* @__PURE__ */ new Date();
   const fmt = /* @__PURE__ */ __name((d) => d.toISOString().slice(0, 10), "fmt");
   const startDate = body.startDate || fmt(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
   const endDate = body.endDate || fmt(now);
-  try {
-    const clients = await clientsFor(c.env, row);
-    const data = await runTraced(
-      traceFor(c, row.id),
-      () => getCostAnalysis(clients, {
-        startDate,
-        endDate,
-        granularity: body.granularity === "MONTHLY" ? "MONTHLY" : "DAILY",
-        queryType: body.queryType === "USAGE" ? "USAGE" : "COST",
-        reportType: body.reportType || "COST_BY_SERVICE"
-      })
-    );
-    return c.json(data);
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/limits", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const clients = await clientsFor(c.env, row);
+  const data = await runTraced(
+    traceFor(c, row.id),
+    () => getCostAnalysis(clients, {
+      startDate,
+      endDate,
+      granularity: body.granularity === "MONTHLY" ? "MONTHLY" : "DAILY",
+      queryType: body.queryType === "USAGE" ? "USAGE" : "COST",
+      reportType: body.reportType || "COST_BY_SERVICE"
+    })
+  );
+  return c.json(data);
+}));
+app.get("/api/cfgs/:id/limits", withCfg(async (c, row) => {
   const region = c.req.query("region") || row.region;
   const service = (c.req.query("service") || "").trim();
   const ad = (c.req.query("ad") || "").trim();
@@ -204928,119 +204849,83 @@ app.get("/api/cfgs/:id/limits", async (c) => {
   const scope = (c.req.query("scope") || "").trim().toUpperCase();
   const page = Math.max(1, Number(c.req.query("page") ?? 1) || 1);
   const pageSize = Math.min(Math.max(Number(c.req.query("pageSize") ?? 20) || 20, 1), 30);
-  try {
-    const clients = await clientsFor(c.env, row, region, reqCompartment(c));
-    const serviceBudget = Math.max(1, Math.floor((42 - Math.min(pageSize, 30)) / 2));
-    const all = await runTraced(
-      traceFor(c, row.id),
-      () => queryLimits(clients, { service: service || void 0, maxServices: serviceBudget })
+  const clients = await clientsFor(c.env, row, region, reqCompartment(c));
+  const serviceBudget = Math.max(1, Math.floor((42 - Math.min(pageSize, 30)) / 2));
+  const all = await runTraced(
+    traceFor(c, row.id),
+    () => queryLimits(clients, { service: service || void 0, maxServices: serviceBudget })
+  );
+  let rows = all.rows;
+  if (keyword) {
+    rows = rows.filter(
+      (r) => r.name.toLowerCase().includes(keyword) || r.description.toLowerCase().includes(keyword) || r.serviceName.toLowerCase().includes(keyword)
     );
-    let rows = all.rows;
-    if (keyword) {
-      rows = rows.filter(
-        (r) => r.name.toLowerCase().includes(keyword) || r.description.toLowerCase().includes(keyword) || r.serviceName.toLowerCase().includes(keyword)
-      );
-    }
-    if (scope) rows = rows.filter((r) => r.scopeType === scope);
-    if (ad) rows = rows.filter((r) => r.availabilityDomain === ad || !r.availabilityDomain);
-    const total = rows.length;
-    const start = (page - 1) * pageSize;
-    const items = rows.slice(start, start + pageSize);
-    await fetchUsage(clients, items);
-    return c.json({
-      items,
-      total,
-      page,
-      pageSize,
-      services: all.services,
-      scannedServices: all.scanned,
-      truncated: all.truncated
-    });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
   }
-});
-app.get("/api/cfgs/:id/tenant", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const clients = await clientsFor(c.env, row);
-    const data = await runTraced(traceFor(c, row.id), () => getTenantOverview(clients, row.tenancy_ocid));
-    return c.json(data);
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/iam/users", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  if (scope) rows = rows.filter((r) => r.scopeType === scope);
+  if (ad) rows = rows.filter((r) => r.availabilityDomain === ad || !r.availabilityDomain);
+  const total = rows.length;
+  const start = (page - 1) * pageSize;
+  const items = rows.slice(start, start + pageSize);
+  await fetchUsage(clients, items);
+  return c.json({
+    items,
+    total,
+    page,
+    pageSize,
+    services: all.services,
+    scannedServices: all.scanned,
+    truncated: all.truncated
+  });
+}));
+app.get("/api/cfgs/:id/tenant", withCfg(async (c, row) => {
+  const clients = await clientsFor(c.env, row);
+  const data = await runTraced(traceFor(c, row.id), () => getTenantOverview(clients, row.tenancy_ocid));
+  return c.json(data);
+}));
+app.post("/api/cfgs/:id/iam/users", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const name = (body.name ?? "").trim();
   const email = (body.email ?? "").trim();
   if (!name || name.length > 100) return badRequest("\u7528\u6237\u540D\u957F\u5EA6\u5E94\u4E3A 1-100");
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return badRequest("\u90AE\u7BB1\u683C\u5F0F\u4E0D\u6B63\u786E");
-  try {
-    const clients = await clientsFor(c.env, row);
-    const item = await runTraced(
-      traceFor(c, row.id),
-      () => createIamUser(clients, {
-        name,
-        email,
-        description: body.description?.trim() || void 0,
-        admin: body.admin !== false
-      })
-    );
-    return c.json({ item });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/iam/settings", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const clients = await clientsFor(c.env, row);
-    const [passwordExpiresAfter, recipients] = await runTraced(traceFor(c, row.id), async () => [
-      await getPasswordExpiry(clients),
-      await getNotificationRecipients(clients)
-    ]);
-    return c.json({ passwordExpiresAfter, recipients });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/iam/settings/password-expiry", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const clients = await clientsFor(c.env, row);
+  const item = await runTraced(
+    traceFor(c, row.id),
+    () => createIamUser(clients, {
+      name,
+      email,
+      description: body.description?.trim() || void 0,
+      admin: body.admin !== false
+    })
+  );
+  return c.json({ item });
+}));
+app.get("/api/cfgs/:id/iam/settings", withCfg(async (c, row) => {
+  const clients = await clientsFor(c.env, row);
+  const [passwordExpiresAfter, recipients] = await runTraced(traceFor(c, row.id), async () => [
+    await getPasswordExpiry(clients),
+    await getNotificationRecipients(clients)
+  ]);
+  return c.json({ passwordExpiresAfter, recipients });
+}));
+app.post("/api/cfgs/:id/iam/settings/password-expiry", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const days = Number(body.days);
   if (!Number.isFinite(days) || days < 0 || days > 99999) return badRequest("\u5929\u6570\u5E94\u4E3A 0-99999\uFF080 \u8868\u793A\u6C38\u4E0D\u8FC7\u671F\uFF09");
-  try {
-    const clients = await clientsFor(c.env, row);
-    await runTraced(traceFor(c, row.id), () => setPasswordExpiry(clients, days));
-    return c.json({ ok: true, days });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/iam/settings/notification-recipients", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const clients = await clientsFor(c.env, row);
+  await runTraced(traceFor(c, row.id), () => setPasswordExpiry(clients, days));
+  return c.json({ ok: true, days });
+}));
+app.post("/api/cfgs/:id/iam/settings/notification-recipients", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const recipients = (body.recipients ?? []).map((x) => String(x).trim()).filter(Boolean);
   if (!recipients.length) return badRequest("\u8BF7\u81F3\u5C11\u586B\u5199\u4E00\u4E2A\u90AE\u7BB1");
   if (recipients.some((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) return badRequest("\u90AE\u7BB1\u683C\u5F0F\u4E0D\u6B63\u786E");
-  try {
-    const clients = await clientsFor(c.env, row);
-    await runTraced(traceFor(c, row.id), () => setNotificationRecipients(clients, recipients));
-    return c.json({ ok: true, recipients });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/iam/users/:uid/action", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const clients = await clientsFor(c.env, row);
+  await runTraced(traceFor(c, row.id), () => setNotificationRecipients(clients, recipients));
+  return c.json({ ok: true, recipients });
+}));
+app.post("/api/cfgs/:id/iam/users/:uid/action", withCfg(async (c, row) => {
   const userId = c.req.param("uid");
   const body = await c.req.json().catch(() => ({}));
   const action = (body.action ?? "").trim();
@@ -205052,189 +204937,141 @@ app.post("/api/cfgs/:id/iam/users/:uid/action", async (c) => {
     const description = (body.description ?? "").trim();
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return badRequest("\u90AE\u7BB1\u683C\u5F0F\u4E0D\u6B63\u786E");
   }
-  try {
-    const clients = await clientsFor(c.env, row);
-    const result = await runTraced(traceFor(c, row.id), async () => {
-      if (action === "update") {
-        await updateIamUser(clients, userId, {
-          email: body.email?.trim() || void 0,
-          description: body.description?.trim() || void 0
-        });
-        return { ok: true };
-      }
-      if (action === "delete") {
-        await deleteIamUser(clients, userId);
-        return { ok: true };
-      }
-      if (action === "clearMfa") return { ok: true, count: await deleteMfaDevices(clients, userId) };
-      if (action === "clearApiKeys") return { ok: true, count: await deleteApiKeys(clients, userId) };
-      const password = await resetIamUserPassword(clients, userId);
-      return { ok: true, password };
-    });
-    return c.json(result);
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/instance-ips/:iid", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const { region, compartment } = resolveScope(c, row);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    return c.json(await runTraced(traceFor(c, row.id), () => getInstanceIps(clients, c.req.param("iid"))));
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/shapes", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const clients = await clientsFor(c.env, row);
+  const result = await runTraced(traceFor(c, row.id), async () => {
+    if (action === "update") {
+      await updateIamUser(clients, userId, {
+        email: body.email?.trim() || void 0,
+        description: body.description?.trim() || void 0
+      });
+      return { ok: true };
+    }
+    if (action === "delete") {
+      await deleteIamUser(clients, userId);
+      return { ok: true };
+    }
+    if (action === "clearMfa") return { ok: true, count: await deleteMfaDevices(clients, userId) };
+    if (action === "clearApiKeys") return { ok: true, count: await deleteApiKeys(clients, userId) };
+    const password = await resetIamUserPassword(clients, userId);
+    return { ok: true, password };
+  });
+  return c.json(result);
+}));
+app.get("/api/cfgs/:id/instance-ips/:iid", withCfg(async (c, row) => {
+  const { region, compartment } = resolveScope(c, row);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  return c.json(await runTraced(traceFor(c, row.id), () => getInstanceIps(clients, c.req.param("iid"))));
+}));
+app.get("/api/cfgs/:id/shapes", withCfg(async (c, row) => {
   const region = c.req.query("region") || row.region;
   const ad = c.req.query("ad") || "";
-  try {
-    const clients = await clientsFor(c.env, row, region, reqCompartment(c));
-    const items = await runTraced(traceFor(c, row.id), async () => {
-      const ads = ad ? [ad] : await listAvailabilityDomains(clients);
-      const target = ads[0];
-      if (!target) return [];
-      return listShapeInfos(clients, target);
-    });
-    return c.json({ items, region, ad: ad || "" });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/launch-options", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const clients = await clientsFor(c.env, row, region, reqCompartment(c));
+  const items = await runTraced(traceFor(c, row.id), async () => {
+    const ads = ad ? [ad] : await listAvailabilityDomains(clients);
+    const target = ads[0];
+    if (!target) return [];
+    return listShapeInfos(clients, target);
+  });
+  return c.json({ items, region, ad: ad || "" });
+}));
+app.get("/api/cfgs/:id/launch-options", withCfg(async (c, row) => {
   const shape = shapeOf(c.req.query("shape") ?? "ARM");
   const filter = osFilter(c.req.query("os"));
-  try {
-    const clients = await clientsFor(c.env, row, c.req.query("region") || row.region, reqCompartment(c));
-    const { ads, images, subnets, shapes, image } = await runTraced(traceFor(c, row.id), async () => {
-      const ads2 = await listAvailabilityDomains(clients);
-      const [images2, subnets2, shapes2, image2] = await Promise.all([
-        listImages(clients, { shape, ...filter }).catch(() => []),
-        listSubnets(clients).catch(() => []),
-        ads2[0] ? listShapes(clients, ads2[0]).catch(() => []) : Promise.resolve([]),
-        findImage(clients, { shape, ...filter }).catch(() => null)
-      ]);
-      return { ads: ads2, images: images2, subnets: subnets2, shapes: shapes2, image: image2 };
-    });
-    return c.json({
-      availabilityDomains: ads,
-      subnets,
-      shapes,
-      images,
-      defaultImageId: image?.id ?? null
-    });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/availability-domains", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const clients = await clientsFor(c.env, row, c.req.query("region") || row.region, reqCompartment(c));
+  const { ads, images, subnets, shapes, image } = await runTraced(traceFor(c, row.id), async () => {
+    const ads2 = await listAvailabilityDomains(clients);
+    const [images2, subnets2, shapes2, image2] = await Promise.all([
+      listImages(clients, { shape, ...filter }).catch(() => []),
+      listSubnets(clients).catch(() => []),
+      ads2[0] ? listShapes(clients, ads2[0]).catch(() => []) : Promise.resolve([]),
+      findImage(clients, { shape, ...filter }).catch(() => null)
+    ]);
+    return { ads: ads2, images: images2, subnets: subnets2, shapes: shapes2, image: image2 };
+  });
+  return c.json({
+    availabilityDomains: ads,
+    subnets,
+    shapes,
+    images,
+    defaultImageId: image?.id ?? null
+  });
+}));
+app.get("/api/cfgs/:id/availability-domains", withCfg(async (c, row) => {
   const region = c.req.query("region") || row.region;
-  try {
-    const clients = await clientsFor(c.env, row, region, reqCompartment(c));
-    const items = await runTraced(traceFor(c, row.id), () => listAvailabilityDomains(clients));
-    return c.json({ items, region });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/batch-launch", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const clients = await clientsFor(c.env, row, region, reqCompartment(c));
+  const items = await runTraced(traceFor(c, row.id), () => listAvailabilityDomains(clients));
+  return c.json({ items, region });
+}));
+app.post("/api/cfgs/:id/batch-launch", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const arch = (body.arch ?? "").trim().toUpperCase();
   if (!["ARM", "AMD"].includes(arch)) return badRequest("\u53EA\u80FD\u9009\u62E9\u514D\u8D39\u7684 ARM (A1.Flex) \u6216 AMD (E2.1.Micro)");
   const startedAt = nowIso();
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const result = await runTraced(
-      traceFor(c, row.id),
-      () => batchLaunch(clients, {
-        region,
-        arch,
-        count: Number(body.count ?? 1),
-        ocpus: body.ocpus,
-        memoryGb: body.memoryGb,
-        osName: body.osName,
-        availabilityDomain: body.availabilityDomain,
-        rootPassword: body.rootPassword,
-        sshPublicKey: body.sshPublicKey
-      })
-    );
-    if (result.items.length) {
-      safeWaitUntil(
-        c,
-        Promise.allSettled(
-          result.items.map((it, i) =>
-            notifyLaunchSuccess(c.env, {
-              task: it.name,
-              region,
-              ad: result.availabilityDomain || body.availabilityDomain || "",
-              shape: result.shape,
-              ocpus: result.ocpus,
-              memoryGb: result.memoryGb,
-              bootVolumeGb: 50,
-              instanceId: it.id,
-              cfgName: row.name,
-              instanceName: it.name,
-              count: i + 1,
-              createdAt: startedAt,
-              accountType: row.plan_type
-            })
-          )
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const result = await runTraced(
+    traceFor(c, row.id),
+    () => batchLaunch(clients, {
+      region,
+      arch,
+      count: Number(body.count ?? 1),
+      ocpus: body.ocpus,
+      memoryGb: body.memoryGb,
+      osName: body.osName,
+      availabilityDomain: body.availabilityDomain,
+      rootPassword: body.rootPassword,
+      sshPublicKey: body.sshPublicKey
+    })
+  );
+  if (result.items.length) {
+    safeWaitUntil(
+      c,
+      Promise.allSettled(
+        result.items.map((it, i) =>
+          notifyLaunchSuccess(c.env, {
+            task: it.name,
+            region,
+            ad: result.availabilityDomain || body.availabilityDomain || "",
+            shape: result.shape,
+            ocpus: result.ocpus,
+            memoryGb: result.memoryGb,
+            bootVolumeGb: 50,
+            instanceId: it.id,
+            cfgName: row.name,
+            instanceName: it.name,
+            count: i + 1,
+            createdAt: startedAt,
+            accountType: row.plan_type
+          })
         )
-      );
-    }
-    return c.json(result);
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
+      )
+    );
   }
-});
-app.post("/api/cfgs/:id/network", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  return c.json(result);
+}));
+app.post("/api/cfgs/:id/network", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const cidrRe = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/;
   if (body.vcnCidr && !cidrRe.test(body.vcnCidr)) return badRequest("VCN \u7F51\u6BB5\u683C\u5F0F\u4E0D\u6B63\u786E\uFF0C\u4F8B\u5982 10.0.0.0/16");
   if (body.subnetCidr && !cidrRe.test(body.subnetCidr)) return badRequest("\u5B50\u7F51\u7F51\u6BB5\u683C\u5F0F\u4E0D\u6B63\u786E\uFF0C\u4F8B\u5982 10.0.0.0/24");
   const { region, compartment } = resolveScope(c, row, body);
-  try {
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const result = await runTraced(
-      traceFor(c, row.id),
-      () => ensureDefaultNetwork(clients, { vcnCidr: body.vcnCidr, subnetCidr: body.subnetCidr })
-    );
-    return c.json({ ...result, region });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/boot-volumes", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const { region, compartment } = resolveScope(c, row);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const items = await runTraced(
-      traceFor(c, row.id),
-      () => listBootVolumes(clients, c.req.query("ad") || void 0)
-    );
-    return c.json({ items });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.patch("/api/cfgs/:id/boot-volumes/:bid", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const result = await runTraced(
+    traceFor(c, row.id),
+    () => ensureDefaultNetwork(clients, { vcnCidr: body.vcnCidr, subnetCidr: body.subnetCidr })
+  );
+  return c.json({ ...result, region });
+}));
+app.get("/api/cfgs/:id/boot-volumes", withCfg(async (c, row) => {
+  const { region, compartment } = resolveScope(c, row);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const items = await runTraced(
+    traceFor(c, row.id),
+    () => listBootVolumes(clients, c.req.query("ad") || void 0)
+  );
+  return c.json({ items });
+}));
+app.patch("/api/cfgs/:id/boot-volumes/:bid", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const hasSize = body.sizeInGBs !== void 0 && body.sizeInGBs !== null && body.sizeInGBs !== "";
   const hasVpus = body.vpusPerGB !== void 0 && body.vpusPerGB !== null && body.vpusPerGB !== "";
@@ -205242,63 +205079,39 @@ app.patch("/api/cfgs/:id/boot-volumes/:bid", async (c) => {
   const rawVpus = hasVpus ? parseFiniteNum(body.vpusPerGB, NaN) : void 0;
   if (rawSize !== void 0 && (!Number.isFinite(rawSize) || rawSize <= 0)) return badRequest("\u5F15\u5BFC\u5377\u5927\u5C0F\u4E0D\u5408\u6CD5");
   if (rawVpus !== void 0 && !Number.isFinite(rawVpus)) return badRequest("VPU \u53C2\u6570\u4E0D\u5408\u6CD5");
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const size = rawSize !== void 0 ? rawSize : void 0;
-    const vpus = rawVpus !== void 0 ? Math.min(Math.max(rawVpus, 0), 120) : void 0;
-    await runTraced(
-      traceFor(c, row.id),
-      () => updateBootVolume(clients, c.req.param("bid"), { sizeInGBs: size, vpusPerGB: vpus })
-    );
-    return c.json({ ok: true });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.delete("/api/cfgs/:id/boot-volumes/:bid", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const size = rawSize !== void 0 ? rawSize : void 0;
+  const vpus = rawVpus !== void 0 ? Math.min(Math.max(rawVpus, 0), 120) : void 0;
+  await runTraced(
+    traceFor(c, row.id),
+    () => updateBootVolume(clients, c.req.param("bid"), { sizeInGBs: size, vpusPerGB: vpus })
+  );
+  return c.json({ ok: true });
+}));
+app.delete("/api/cfgs/:id/boot-volumes/:bid", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    await runTraced(traceFor(c, row.id), () => deleteBootVolume(clients, c.req.param("bid")));
-    return c.json({ ok: true });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/network", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const { region, compartment } = resolveScope(c, row);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const data = await runTraced(traceFor(c, row.id), () => getNetworkOverview(clients));
-    return c.json(data);
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.get("/api/cfgs/:id/security-lists/:sid", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-  try {
-    const { region, compartment } = resolveScope(c, row);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const item = await runTraced(
-      traceFor(c, row.id),
-      () => getSecurityListDetail(clients, c.req.param("sid"))
-    );
-    return c.json({ item });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.post("/api/cfgs/:id/security-lists/:sid/rules", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  await runTraced(traceFor(c, row.id), () => deleteBootVolume(clients, c.req.param("bid")));
+  return c.json({ ok: true });
+}));
+app.get("/api/cfgs/:id/network", withCfg(async (c, row) => {
+  const { region, compartment } = resolveScope(c, row);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const data = await runTraced(traceFor(c, row.id), () => getNetworkOverview(clients));
+  return c.json(data);
+}));
+app.get("/api/cfgs/:id/security-lists/:sid", withCfg(async (c, row) => {
+  const { region, compartment } = resolveScope(c, row);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const item = await runTraced(
+    traceFor(c, row.id),
+    () => getSecurityListDetail(clients, c.req.param("sid"))
+  );
+  return c.json({ item });
+}));
+app.post("/api/cfgs/:id/security-lists/:sid/rules", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const direction = body.direction === "egress" ? "egress" : "ingress";
   const protocol = body.protocol || "6";
@@ -205308,73 +205121,51 @@ app.post("/api/cfgs/:id/security-lists/:sid/rules", async (c) => {
   if ((protocol === "6" || protocol === "17") && !portMin) return badRequest("TCP / UDP \u89C4\u5219\u9700\u8981\u586B\u5199\u7AEF\u53E3");
   if (portMin && (portMin < 1 || portMin > 65535)) return badRequest("\u7AEF\u53E3\u9700\u5728 1-65535 \u4E4B\u95F4");
   if (portMax && (portMax < portMin || portMax > 65535)) return badRequest("\u7ED3\u675F\u7AEF\u53E3\u9700\u5927\u4E8E\u7B49\u4E8E\u8D77\u59CB\u7AEF\u53E3");
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    const result = await runTraced(
-      traceFor(c, row.id),
-      () => addSecurityRule(clients, c.req.param("sid"), {
-        direction,
-        protocol,
-        portMin,
-        portMax,
-        icmpType: parseOptInt(body.icmpType),
-        icmpCode: parseOptInt(body.icmpCode),
-        source: body.source,
-        destination: body.destination,
-        description: body.description
-      })
-    );
-    return c.json(result);
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.delete("/api/cfgs/:id/security-lists/:sid/rules", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  const result = await runTraced(
+    traceFor(c, row.id),
+    () => addSecurityRule(clients, c.req.param("sid"), {
+      direction,
+      protocol,
+      portMin,
+      portMax,
+      icmpType: parseOptInt(body.icmpType),
+      icmpCode: parseOptInt(body.icmpCode),
+      source: body.source,
+      destination: body.destination,
+      description: body.description
+    })
+  );
+  return c.json(result);
+}));
+app.delete("/api/cfgs/:id/security-lists/:sid/rules", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const index = Number(c.req.query("index"));
   const direction = c.req.query("direction") === "egress" ? "egress" : "ingress";
   if (Number.isNaN(index)) return badRequest("\u7F3A\u5C11\u89C4\u5219\u7D22\u5F15");
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    await runTraced(
-      traceFor(c, row.id),
-      () => removeSecurityRule(clients, c.req.param("sid"), direction, index, c.req.query("expect"))
-    );
-    return c.json({ ok: true });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.delete("/api/cfgs/:id/subnets/:sid", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  await runTraced(
+    traceFor(c, row.id),
+    () => removeSecurityRule(clients, c.req.param("sid"), direction, index, c.req.query("expect"))
+  );
+  return c.json({ ok: true });
+}));
+app.delete("/api/cfgs/:id/subnets/:sid", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    await runTraced(traceFor(c, row.id), () => deleteSubnet(clients, c.req.param("sid")));
-    return c.json({ ok: true });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
-app.delete("/api/cfgs/:id/vcns/:vid", async (c) => {
-  const row = await getCfg(c.env, c.req.param("id"));
-  if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  await runTraced(traceFor(c, row.id), () => deleteSubnet(clients, c.req.param("sid")));
+  return c.json({ ok: true });
+}));
+app.delete("/api/cfgs/:id/vcns/:vid", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
-  try {
-    const { region, compartment } = resolveScope(c, row, body);
-    const clients = await clientsFor(c.env, row, region, compartment);
-    await runTraced(traceFor(c, row.id), () => deleteVcn(clients, c.req.param("vid")));
-    return c.json({ ok: true });
-  } catch (e) {
-    return Response.json({ error: errorMessage(e) }, { status: 400 });
-  }
-});
+  const { region, compartment } = resolveScope(c, row, body);
+  const clients = await clientsFor(c.env, row, region, compartment);
+  await runTraced(traceFor(c, row.id), () => deleteVcn(clients, c.req.param("vid")));
+  return c.json({ ok: true });
+}));
 function validateLogin(rootPassword, sshPublicKey) {
   if (!rootPassword && !sshPublicKey) return "\u8BF7\u586B\u5199 root \u5BC6\u7801\u6216 SSH \u516C\u94A5\uFF08\u4E8C\u9009\u4E00\uFF09";
   if (rootPassword && !/^[A-Za-z0-9!@#$%^&*._+-]{6,64}$/.test(rootPassword)) {
