@@ -2238,6 +2238,7 @@ test("audit C: ip-task persists compartmentId, paused launch task supports force
         },
       });
       assert.equal(res.status, 200);
+      await worker.scheduled({ scheduledTime: 61_000 }, env, ctx);
       await flush();
       assert.equal(db.tasks.get(res.data.id)?.compartment_id, "ocid1.compartment.oc1..subcomp99");
       assert.ok(seenComps.includes("ocid1.compartment.oc1..subcomp99"));
@@ -2692,6 +2693,49 @@ test("audit fix 4: deleting a config is refused while one of its relays still ow
   assert.equal(removed.status, 200);
   assert.equal(p.db.ociCfg.has(p.cfg.id), false);
   assert.equal(p.db.relays.has("rly_live"), false);
+});
+
+test("audit fix 5: creating or resuming a task only queues it; the cron tick does the OCI work", async () => {
+  const p = await bootPanel();
+  let ociCalls = 0;
+  await withMockFetch(
+    async (input, init) => {
+      const { method, path, oci } = await readRequest(input, init);
+      if (oci) ociCalls++;
+      const read = launchReadsMock(path, method);
+      if (read) return read;
+      if (path === "/instances" && method === "POST") {
+        return jsonResponse({ code: "InternalError", message: "Out of host capacity." }, 500);
+      }
+      return jsonResponse({});
+    },
+    async () => {
+      const launchId = await createLaunchTask(p);
+      const ipRes = await apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/ip-tasks`, {
+        method: "POST",
+        headers: p.auth,
+        body: { instanceId: "ocid1.instance.oc1..i", instanceName: "vm", intervalSec: 600 },
+      });
+      const ipId = ipRes.data.id;
+      for (const [path, id] of [["/api/tasks", launchId], ["/api/ip-tasks", ipId]]) {
+        for (const status of ["paused", "running"]) {
+          const r = await apiJson(p.env, p.ctx, `${path}/${id}`, { method: "PATCH", headers: p.auth, body: { status } });
+          assert.equal(r.status, 200);
+        }
+      }
+      await p.exec.flush();
+      assert.equal(ociCalls, 0, "waitUntil only gets 30 seconds, so nothing may run there");
+      assert.ok(p.db.tasks.get(launchId).next_run_at <= Date.now());
+      assert.ok(p.db.tasks.get(ipId).next_run_at <= Date.now(), "a new or resumed IP task is due right away");
+
+      const tick = createExecCtx();
+      await worker.scheduled({ scheduledTime: 61_000 }, p.env, tick.ctx);
+      await tick.flush();
+      assert.ok(ociCalls > 0, "the next cron tick picks the queued tasks up");
+      assert.equal(p.db.tasks.get(launchId).attempt_count, 1);
+      assert.equal(p.db.tasks.get(ipId).attempt_count, 1);
+    }
+  );
 });
 
 

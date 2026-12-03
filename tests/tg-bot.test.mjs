@@ -1439,27 +1439,32 @@ test("/tasks, launch task toggle/run, and IP task 2-step confirmation guards wor
     { type: "patch_task", id: "task_11111111111", status: "paused" }
   );
 
-  mutations.length = 0;
-  await handleTelegramUpdate(
-    {
-      update_id: 53,
-      callback_query: {
-        id: "cq-runl",
-        from: { is_bot: false },
-        message: { chat: { id: 10001 }, message_id: 91 },
-        data: "t:run:l:task_11111111111",
+  const pausedLaunchBtns = collectCallbackDatas(calls.filter((c) => c.method === "editMessageText").pop().body.reply_markup);
+  assert.equal(pausedLaunchBtns.includes("t:run:l:task_11111111111"), false, "a paused task only offers resume");
+
+  // 「立即执行」只排队（把任务设为立即到期），真正的 OCI 调用交给定时任务；暂停中的任务不排队
+  const pressLaunch = (data) =>
+    handleTelegramUpdate(
+      {
+        update_id: 53,
+        callback_query: { id: "cq-runl", from: { is_bot: false }, message: { chat: { id: 10001 }, message_id: 91 }, data },
       },
-    },
-    {},
-    null,
-    app,
-    deps,
-    tgFetch
-  );
-  assert.deepEqual(
-    mutations.find((m) => m.type === "run_task"),
-    { type: "run_task", id: "task_11111111111" }
-  );
+      {},
+      null,
+      app,
+      deps,
+      tgFetch
+    );
+  mutations.length = 0;
+  await pressLaunch("t:run:l:task_11111111111");
+  assert.equal(mutations.length, 0, "run-now on a paused task must not resume or run it");
+
+  await pressLaunch("t:tog:l:task_11111111111");
+  mutations.length = 0;
+  calls.length = 0;
+  await pressLaunch("t:run:l:task_11111111111");
+  assert.deepEqual(mutations, [{ type: "patch_task", id: "task_11111111111", status: "running" }]);
+  assert.match(calls.filter((c) => c.method === "editMessageText").pop().body.text, /1 分钟内/);
 
   // 4. IP tasks list (t:ls:p:1) & paused IP task detail (t:v:p:ipt_22222222222)
   calls.length = 0;
@@ -1504,7 +1509,7 @@ test("/tasks, launch task toggle/run, and IP task 2-step confirmation guards wor
   const pausedIpDetail = calls.find((c) => c.method === "editMessageText");
   const pausedBtns = collectCallbackDatas(pausedIpDetail.body.reply_markup);
   assert.ok(pausedBtns.includes("t:ask:res:ipt_22222222222"));
-  assert.ok(pausedBtns.includes("t:ask:run:ipt_22222222222"));
+  assert.equal(pausedBtns.includes("t:ask:run:ipt_22222222222"), false, "a paused task only offers resume");
   assert.equal(pausedBtns.includes("t:tog:p:ipt_22222222222"), false);
 
   // Defense-in-depth: calling t:tog:p on paused IP task MUST NOT mutate, redirects to confirm!
@@ -1617,12 +1622,9 @@ test("/tasks, launch task toggle/run, and IP task 2-step confirmation guards wor
     deps,
     tgFetch
   );
-  assert.deepEqual(
-    mutations.find((m) => m.type === "run_ip_task"),
-    { type: "run_ip_task", tid: "ipt_22222222222" }
-  );
+  assert.deepEqual(mutations, [{ type: "patch_ip_task", tid: "ipt_22222222222", status: "running" }]);
   const ipRunEdit = calls.filter((c) => c.method === "editMessageText").pop();
-  assert.match(ipRunEdit.body.text, /11\.22\.33\.44/);
+  assert.match(ipRunEdit.body.text, /1 分钟内/);
 });
 
 test("Security hygiene: unknown callback_data does not throw, and long HTML output truncates <= 3800 chars without unclosed tags", async () => {
@@ -1921,14 +1923,13 @@ test("Real Worker dist/index.js Hono routing: /api/tg/webhook public auth, /api/
   assert.equal(db.rows.has("tg.imap:fresh_cfg"), true);
 });
 
-test("HTTP 200 { ok: false } business failures on t:do:run and t:run:l render failure messages instead of success", async () => {
+test("HTTP 200 { ok: false } failures while queueing t:do:run and t:run:l render failure messages instead of success", async () => {
   const app = createMockRouter();
-  app.post("/api/ip-tasks/:tid/run", async (c) =>
-    c.json({ ok: false, message: "任务不存在" }, 200)
-  );
-  app.post("/api/tasks/:id/run", async (c) =>
-    c.json({ ok: false, message: "配额超限" }, 200)
-  );
+  const page = (items) => (c) => c.json({ items, total: items.length, page: 1, pageSize: 100 });
+  app.get("/api/ip-tasks", page([{ id: "ipt_broken", status: "running", instanceName: "vm" }]));
+  app.get("/api/tasks", page([{ id: "task_over_quota", status: "running", name: "arm" }]));
+  app.patch("/api/ip-tasks/:tid", async (c) => c.json({ ok: false, error: "任务不存在" }, 200));
+  app.patch("/api/tasks/:id", async (c) => c.json({ ok: false, error: "配额超限" }, 200));
 
   const deps = createMockDeps({
     "notify.tg_bot_token": "123:SECRET_TOKEN",
@@ -1936,52 +1937,28 @@ test("HTTP 200 { ok: false } business failures on t:do:run and t:run:l render fa
   });
   const { calls, tgFetch } = createTgSpy();
 
-  // 1. t:do:run:<id> with HTTP 200 { ok: false, message: "任务不存在" }
-  await handleTelegramUpdate(
-    {
-      update_id: 201,
-      callback_query: {
-        id: "cq-ip-biz-fail",
-        from: { is_bot: false },
-        message: { chat: { id: 10001 }, message_id: 101 },
-        data: "t:do:run:ipt_missing",
+  for (const [data, reason] of [
+    ["t:do:run:ipt_broken", /任务不存在/],
+    ["t:run:l:task_over_quota", /配额超限/],
+  ]) {
+    calls.length = 0;
+    await handleTelegramUpdate(
+      {
+        update_id: 201,
+        callback_query: { id: "cq-biz-fail", from: { is_bot: false }, message: { chat: { id: 10001 }, message_id: 101 }, data },
       },
-    },
-    {},
-    null,
-    app,
-    deps,
-    tgFetch
-  );
-  const ipEdit = calls.filter((c) => c.method === "editMessageText").pop();
-  assert.ok(ipEdit);
-  assert.match(ipEdit.body.text, /❌/);
-  assert.match(ipEdit.body.text, /任务不存在/);
-  assert.equal(ipEdit.body.text.includes("✅ 换 IP 任务执行完成"), false);
-
-  // 2. t:run:l:<id> with HTTP 200 { ok: false, message: "配额超限" }
-  calls.length = 0;
-  await handleTelegramUpdate(
-    {
-      update_id: 202,
-      callback_query: {
-        id: "cq-launch-biz-fail",
-        from: { is_bot: false },
-        message: { chat: { id: 10001 }, message_id: 102 },
-        data: "t:run:l:task_over_quota",
-      },
-    },
-    {},
-    null,
-    app,
-    deps,
-    tgFetch
-  );
-  const launchEdit = calls.filter((c) => c.method === "editMessageText").pop();
-  assert.ok(launchEdit);
-  assert.match(launchEdit.body.text, /❌/);
-  assert.match(launchEdit.body.text, /配额超限/);
-  assert.equal(launchEdit.body.text.includes("⚡ 抢机任务已执行"), false);
+      {},
+      null,
+      app,
+      deps,
+      tgFetch
+    );
+    const edit = calls.filter((c) => c.method === "editMessageText").pop();
+    assert.ok(edit);
+    assert.match(edit.body.text, /❌/);
+    assert.match(edit.body.text, reason);
+    assert.equal(edit.body.text.includes("已排队"), false);
+  }
 });
 
 test("Instance detail i:v refreshes stale tg.imap cache from live OCI and i:do:ip invalidates stale cache", async () => {

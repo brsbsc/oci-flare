@@ -1001,24 +1001,21 @@ function renderTaskDetailView(kind, taskId, task, banner = "") {
   if (task.lastMessage) lines.push(`最新动态：${escapeHtml(task.lastMessage)}`);
   if (task.lastError) lines.push(`最近错误：<code>${escapeHtml(task.lastError)}</code>`);
 
+  const running = task.status === "running";
   const actionRow =
     k === "l"
-      ? [
-          {
-            text: task.status === "running" ? "⏸ 暂停" : "▶️ 恢复",
-            callback_data: `t:tog:l:${taskId}`,
-          },
-          { text: "⚡ 立即执行", callback_data: `t:run:l:${taskId}` },
-        ]
-      : task.status === "running"
+      ? running
+        ? [
+            { text: "⏸ 暂停", callback_data: `t:tog:l:${taskId}` },
+            { text: "⚡ 立即执行", callback_data: `t:run:l:${taskId}` },
+          ]
+        : [{ text: "▶️ 恢复", callback_data: `t:tog:l:${taskId}` }]
+      : running
         ? [
             { text: "⏸ 暂停", callback_data: `t:tog:p:${taskId}` },
             { text: "⚡ 立即换IP", callback_data: `t:ask:run:${taskId}` },
           ]
-        : [
-            { text: "▶️ 恢复运行", callback_data: `t:ask:res:${taskId}` },
-            { text: "⚡ 立即换IP", callback_data: `t:ask:run:${taskId}` },
-          ];
+        : [{ text: "▶️ 恢复运行", callback_data: `t:ask:res:${taskId}` }];
 
   return {
     text: truncateTelegramText(lines.join("\n")),
@@ -1054,7 +1051,7 @@ async function buildIpTaskAskView(app, deps, env, ctx, op, taskId, preloadedTask
   }
   if (!task) return renderTaskDetailView("p", taskId, null);
   const titleName = task.instanceName || task.name || taskId;
-  const actionLabel = op === "res" ? "恢复运行并立即换 IP" : "立即执行一次换 IP";
+  const actionLabel = op === "res" ? "恢复运行并尽快换 IP" : "尽快执行一次换 IP";
 
   return {
     text: truncateTelegramText(
@@ -1062,7 +1059,7 @@ async function buildIpTaskAskView(app, deps, env, ctx, op, taskId, preloadedTask
         `<b>⚠️ 确认执行：${escapeHtml(actionLabel)}？</b>`,
         "",
         `任务：<b>${escapeHtml(titleName)}</b>`,
-        "该操作会立即触发公网 IP 更换，更换期间实例网络会短暂中断。",
+        "确认后定时任务会在 1 分钟内更换公网 IP，更换期间实例网络会短暂中断。",
       ].join("\n")
     ),
     reply_markup: {
@@ -1106,53 +1103,23 @@ async function buildTaskToggleView(app, deps, env, ctx, kind, taskId) {
   return buildTaskDetailView(app, deps, env, ctx, "l", taskId, banner);
 }
 
-async function buildLaunchTaskRunView(app, deps, env, ctx, taskId) {
-  const res = await callInternalApi(app, deps, env, ctx, `/api/tasks/${encodeURIComponent(taskId)}/run`, {
-    method: "POST",
-  });
-  const bizOk = res.ok && res.data?.ok !== false;
-  const lines = bizOk
-    ? ["<b>⚡ 抢机任务已执行</b>", "", `结果：${escapeHtml(res.data?.message || "执行完成")}`]
-    : [
-        "<b>❌ 抢机任务执行失败</b>",
-        "",
-        `错误：<code>${escapeHtml(res.data?.message || res.data?.error || res.error || "执行失败")}</code>`,
-      ];
-  return {
-    text: truncateTelegramText(lines.join("\n")),
-    reply_markup: backHomeKeyboard("⬅️ 任务详情", `t:v:l:${taskId}`),
-  };
-}
-
-async function buildIpTaskDoView(app, deps, env, ctx, op, taskId) {
-  const res =
-    op === "run"
-      ? await callInternalApi(app, deps, env, ctx, `/api/ip-tasks/${encodeURIComponent(taskId)}/run`, {
-          method: "POST",
-        })
-      : await callInternalApi(app, deps, env, ctx, `/api/ip-tasks/${encodeURIComponent(taskId)}`, {
-          method: "PATCH",
-          body: { status: "running" },
-        });
-  const bizOk = res.ok && res.data?.ok !== false;
-  const lines = bizOk
-    ? op === "run"
-      ? [
-          "<b>✅ 换 IP 任务执行完成</b>",
-          "",
-          ...(res.data?.ip ? [`新公网 IP：<code>${escapeHtml(res.data.ip)}</code>`] : []),
-          ...(res.data?.message ? [`信息：${escapeHtml(res.data.message)}`] : []),
-        ]
-      : ["<b>✅ 换 IP 任务已恢复运行</b>", "", "系统已触发后台换 IP 调度。"]
-    : [
-        op === "run" ? "<b>❌ 换 IP 任务执行失败</b>" : "<b>❌ 换 IP 任务操作失败</b>",
-        "",
-        `错误：<code>${escapeHtml(res.data?.message || res.data?.error || res.error || "执行失败")}</code>`,
-      ];
-  return {
-    text: truncateTelegramText(lines.join("\n")),
-    reply_markup: backHomeKeyboard("⬅️ 任务详情", `t:v:p:${taskId}`),
-  };
+// 只把任务设为立即到期，真正的执行交给 Cron（有 15 分钟）：webhook 的 waitUntil 只有 30 秒，直接跑会被掐在半路
+async function buildTaskQueueView(app, deps, env, ctx, kind, taskId, resume = false) {
+  const k = kind === "p" ? "p" : "l";
+  if (!resume) {
+    const found = await fetchSingleTask(app, deps, env, ctx, k, taskId);
+    if (!found.ok || !found.task) return renderTaskDetailView(k, taskId, null);
+    if (found.task.status !== "running") {
+      return renderTaskDetailView(k, taskId, found.task, "<b>⏸ 任务已暂停，请先恢复运行</b>");
+    }
+  }
+  const path = k === "p" ? `/api/ip-tasks/${encodeURIComponent(taskId)}` : `/api/tasks/${encodeURIComponent(taskId)}`;
+  const res = await callInternalApi(app, deps, env, ctx, path, { method: "PATCH", body: { status: "running" } });
+  const banner =
+    res.ok && res.data?.ok !== false
+      ? `<b>⚡ ${resume ? "已恢复运行" : "已排队"}，定时任务将在 1 分钟内执行</b>`
+      : `<b>❌ 操作失败：</b><code>${escapeHtml(res.data?.message || res.data?.error || res.error || "执行失败")}</code>`;
+  return buildTaskDetailView(app, deps, env, ctx, k, taskId, banner);
 }
 
 function extractUpdateSender(update) {
@@ -1301,8 +1268,7 @@ async function handleCallbackQuery(cq, botToken, chatId, env, ctx, app, deps, tg
         return;
       }
       if (action === "run" && args[0] === "l" && args[1]) {
-        await showLoading(botToken, chatId, messageId, "正在立即执行抢机任务，请稍候…", tgFetch);
-        const view = await buildLaunchTaskRunView(app, deps, env, ctx, args[1]);
+        const view = await buildTaskQueueView(app, deps, env, ctx, "l", args[1]);
         await editOrSendHtml(botToken, chatId, messageId, view, tgFetch);
         return;
       }
@@ -1312,8 +1278,7 @@ async function handleCallbackQuery(cq, botToken, chatId, env, ctx, app, deps, tg
         return;
       }
       if (action === "do" && (args[0] === "run" || args[0] === "res") && args[1]) {
-        await showLoading(botToken, chatId, messageId, "正在执行换 IP 任务，请稍候…", tgFetch);
-        const view = await buildIpTaskDoView(app, deps, env, ctx, args[0], args[1]);
+        const view = await buildTaskQueueView(app, deps, env, ctx, "p", args[1], args[0] === "res");
         await editOrSendHtml(botToken, chatId, messageId, view, tgFetch);
       }
     }

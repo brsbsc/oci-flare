@@ -204715,27 +204715,20 @@ app.post("/api/cfgs/:id/ip-tasks", async (c) => {
     dnsZoneId || null,
     body.dnsProxied ? 1 : 0,
     interval,
-    Date.now() + interval * 1e3,
+    // 立即到期：首次执行交给下一轮 Cron（有 15 分钟），waitUntil 只有 30 秒，会掐在删旧 IP 之后
+    Date.now(),
     ts,
     ts
   ).run();
-  safeWaitUntil(c, runIpTaskOnce(c.env, id));
   return c.json({ id });
 });
 app.patch("/api/ip-tasks/:tid", async (c) => {
   const id = c.req.param("tid");
   const body = await c.req.json().catch(() => ({}));
   if (!body.status || !["running", "paused"].includes(body.status)) return badRequest("\u72B6\u6001\u4E0D\u5408\u6CD5");
-  let intervalSec = 60;
-  try {
-    const existing = await c.env.DB.prepare("SELECT * FROM task WHERE id = ? AND type = 'ip'").bind(id).first();
-    if (existing?.interval_sec) intervalSec = Number(existing.interval_sec) || 60;
-  } catch {
-  }
   await c.env.DB.prepare(
     "UPDATE task SET status = ?, next_run_at = ?, updated_at = ? WHERE id = ? AND type = 'ip'"
-  ).bind(body.status, body.status === "running" ? Date.now() + intervalSec * 1e3 : 0, nowIso(), id).run();
-  if (body.status === "running") safeWaitUntil(c, runIpTaskOnce(c.env, id));
+  ).bind(body.status, body.status === "running" ? Date.now() : 0, nowIso(), id).run();
   return c.json({ ok: true });
 });
 app.delete("/api/ip-tasks/:tid", async (c) => {
@@ -205620,9 +205613,8 @@ app.post("/api/tasks", async (c) => {
     source: "task",
     taskId: id,
     cfgId: body.cfgId,
-    message: "\u4EFB\u52A1\u5DF2\u521B\u5EFA\uFF0C\u7ACB\u5373\u5F00\u59CB\u6267\u884C\uFF08\u4E4B\u540E\u6309 Cron \u5468\u671F\u7EE7\u7EED\uFF09"
+    message: "\u4EFB\u52A1\u5DF2\u521B\u5EFA\uFF0C\u5C06\u5728 1 \u5206\u949F\u5185\u7531\u5B9A\u65F6\u4EFB\u52A1\u5F00\u59CB\u6267\u884C"
   });
-  safeWaitUntil(c, runTaskOnce(c.env, id));
   return c.json({ id });
 });
 app.patch("/api/tasks/:id", async (c) => {
@@ -205727,9 +205719,6 @@ app.patch("/api/tasks/:id", async (c) => {
     cfgId: task.cfg_id,
     message: `\u4EFB\u52A1\u5DF2\u66F4\u65B0\uFF08${body.status ?? "\u53C2\u6570"}\uFF09`
   });
-  if (body.status === "running" && task.status !== "running") {
-    safeWaitUntil(c, runTaskOnce(c.env, id));
-  }
   return c.json({ ok: true });
 });
 app.delete("/api/tasks/:id", async (c) => {
