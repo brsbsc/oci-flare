@@ -202689,6 +202689,10 @@ function publishEntry(env, entry) {
 __name(publishEntry, "publishEntry");
 async function publishEntriesBatch(env, entries) {
   if (!entries?.length) return;
+  // LogHub 只在内存里留最近 300 条、休眠即丢：任务的 error 行同时写进 Workers 日志，事后才查得到
+  for (const e of entries) {
+    if (e.source === "task" && e.level === "error") console.error(JSON.stringify(e));
+  }
   if (!env?.LOG_HUB) return;
   try {
     const stub = env.LOG_HUB.get(env.LOG_HUB.idFromName("global"));
@@ -203019,7 +203023,7 @@ async function runTaskOnce(env, taskId, opts = {}) {
               break;
             }
             errors.push(`${ad}: ${err.message.slice(0, 120)}`);
-            await log("warn", `\u5F00\u673A\u5931\u8D25\uFF08${ad}\uFF09`, err.message);
+            await log("error", `\u5F00\u673A\u5931\u8D25\uFF08${ad}\uFF09`, err.message);
           }
         }
         if (!success || deleted) break;

@@ -2803,3 +2803,40 @@ test("audit fix 7: a task run sends its log lines to LogHub in one batch, not on
   assert.ok(entries.some((e) => String(e.message).includes("容量不足")), "the log lines themselves must still arrive");
   assert.ok(entries.every((e) => e.taskId && e.cfgId === p.cfg.id));
 });
+
+test("audit fix 12: a failing task run leaves an error line in the Workers log", async () => {
+  const p = await bootPanel();
+  const logged = [];
+  const realError = console.error;
+  console.error = (...args) => logged.push(args.join(" "));
+  let taskId;
+  try {
+    await withMockFetch(
+      async (input, init) => {
+        const { method, path } = await readRequest(input, init);
+        const read = launchReadsMock(path, method);
+        if (read) return read;
+        return jsonResponse({ code: "InvalidParameter", message: "Invalid launch details" }, 400);
+      },
+      async () => {
+        taskId = await createLaunchTask(p, { availabilityDomain: "AD-1" });
+        await runCronTick(p);
+      }
+    );
+  } finally {
+    console.error = realError;
+  }
+  const lines = logged.flatMap((text) => {
+    try {
+      return [JSON.parse(text)];
+    } catch {
+      return [];
+    }
+  });
+  const line = lines.find((e) => e.source === "task" && e.level === "error");
+  assert.ok(line, "LogHub only keeps 300 lines in memory; errors must also reach console for later debugging");
+  assert.equal(line.taskId, taskId);
+  assert.match(JSON.stringify(line), /Invalid launch details/);
+});
+
+
