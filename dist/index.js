@@ -202683,18 +202683,13 @@ async function safePublish(ctx, entry) {
   }
 }
 __name(safePublish, "safePublish");
-async function publishEntry(env, entry) {
-  if (!env?.LOG_HUB) return;
-  try {
-    const payload = { id: crypto.randomUUID(), ts: Date.now(), ...entry };
-    const stub = env.LOG_HUB.get(env.LOG_HUB.idFromName("global"));
-    await stub.fetch("https://log-hub/publish", { method: "POST", body: JSON.stringify(payload) });
-  } catch {
-  }
+function publishEntry(env, entry) {
+  return publishEntriesBatch(env, [{ id: crypto.randomUUID(), ts: Date.now(), ...entry }]);
 }
 __name(publishEntry, "publishEntry");
 async function publishEntriesBatch(env, entries) {
-  if (!env?.LOG_HUB || !entries?.length) return;
+  if (!entries?.length) return;
+  if (!env?.LOG_HUB) return;
   try {
     const stub = env.LOG_HUB.get(env.LOG_HUB.idFromName("global"));
     await stub.fetch("https://log-hub/publish-batch", {
@@ -202705,6 +202700,20 @@ async function publishEntriesBatch(env, entries) {
   }
 }
 __name(publishEntriesBatch, "publishEntriesBatch");
+// 一次请求或一轮任务里的日志先攒着，结束时一次发给 LogHub：逐条发会让每个任务每天消耗约 2.6 万次 DO 请求
+function bufferedTrace(env, ids) {
+  const buffer = [];
+  return {
+    ...ids,
+    publish: /* @__PURE__ */ __name((entry) => {
+      buffer.push({ id: crypto.randomUUID(), ts: Date.now(), ...entry, ...ids });
+    }, "publish"),
+    flush: /* @__PURE__ */ __name(async () => {
+      if (buffer.length) await publishEntriesBatch(env, buffer.splice(0, buffer.length));
+    }, "flush")
+  };
+}
+__name(bufferedTrace, "bufferedTrace");
 function describeOciCall(method, path) {
   const p = path.replace(/^\/\d{8}/, "");
   const rules = [
@@ -202861,11 +202870,7 @@ function parseCidrList(raw2) {
 }
 __name(parseCidrList, "parseCidrList");
 function taskTrace(env, task) {
-  return {
-    taskId: task.id,
-    cfgId: task.cfg_id,
-    publish: /* @__PURE__ */ __name((entry) => publishEntry(env, { ...entry, taskId: task.id, cfgId: task.cfg_id }), "publish")
-  };
+  return bufferedTrace(env, { taskId: task.id, cfgId: task.cfg_id });
 }
 __name(taskTrace, "taskTrace");
 async function runTaskOnce(env, taskId, opts = {}) {
@@ -203105,16 +203110,13 @@ async function runIpTaskOnce(env, taskId, opts = {}) {
   ).bind(lockUntil, taskId, now).run();
   if (!lock.meta?.changes) return { ok: false, message: "\u4EFB\u52A1\u6B63\u5728\u6267\u884C\u4E2D" };
   const intervalMs = (task.interval_sec || 60) * 1e3;
+  const trace = taskTrace(env, task);
   try {
     const cfg = await getCfg(env, task.cfg_id);
     if (!cfg) throw new Error("OCI \u914D\u7F6E\u4E0D\u5B58\u5728");
     const cidrs = parseCidrList(task.cidr_list);
     const instanceId = task.instance_id ?? "";
     if (!instanceId) throw new Error("\u4EFB\u52A1\u7F3A\u5C11\u5B9E\u4F8B ID");
-    const trace = {
-      cfgId: cfg.id,
-      publish: /* @__PURE__ */ __name((entry) => publishEntry(env, { ...entry, cfgId: cfg.id, taskId: task.id }), "publish")
-    };
     const clients = await clientsFor(env, cfg, task.region || cfg.region, task.compartment_id || void 0);
     const isV6 = (task.ip_version ?? "ipv4") === "ipv6";
     const result = isV6 ? await runTraced(trace, async () => {
@@ -203125,13 +203127,7 @@ async function runIpTaskOnce(env, taskId, opts = {}) {
     await env.DB.prepare(
       "UPDATE task SET attempt_count = attempt_count + 1, last_ip = ?, last_message = ?, last_error = NULL, next_run_at = ?, updated_at = ? WHERE id = ?"
     ).bind(result.ip, successMsg, Date.now() + intervalMs, nowIso(), task.id).run();
-    await publishEntry(env, {
-      level: "success",
-      source: "task",
-      taskId: task.id,
-      cfgId: cfg.id,
-      message: successMsg
-    });
+    trace.publish({ level: "success", source: "task", message: successMsg });
     try {
       const displayName = task.instance_name || await getInstanceDisplayName(clients, instanceId);
       await notifyIpChanged(env, {
@@ -203151,21 +203147,9 @@ async function runIpTaskOnce(env, taskId, opts = {}) {
         if (!token) throw new Error("\u672A\u914D\u7F6E Cloudflare API Token");
         const zoneId = await resolveZoneId(token, dnsRecord, task.dns_zone_id ?? void 0);
         await syncCloudflareDns(token, zoneId, dnsRecord, result.ip, task.dns_proxied === 1);
-        await publishEntry(env, {
-          level: "success",
-          source: "task",
-          taskId: task.id,
-          cfgId: cfg.id,
-          message: `DNS \u5DF2\u540C\u6B65\uFF1A${dnsRecord} \u2192 ${result.ip}`
-        });
+        trace.publish({ level: "success", source: "task", message: `DNS \u5DF2\u540C\u6B65\uFF1A${dnsRecord} \u2192 ${result.ip}` });
       } catch (e) {
-        await publishEntry(env, {
-          level: "error",
-          source: "task",
-          taskId: task.id,
-          cfgId: cfg.id,
-          message: `DNS \u540C\u6B65\u5931\u8D25\uFF1A${e?.message ?? String(e)}`
-        });
+        trace.publish({ level: "error", source: "task", message: `DNS \u540C\u6B65\u5931\u8D25\uFF1A${e?.message ?? String(e)}` });
       }
     }
     return { ok: true, message: result.ip, ip: result.ip };
@@ -203174,15 +203158,10 @@ async function runIpTaskOnce(env, taskId, opts = {}) {
     await env.DB.prepare(
       "UPDATE task SET attempt_count = attempt_count + 1, last_error = ?, last_message = ?, next_run_at = ?, updated_at = ? WHERE id = ?"
     ).bind(message, message, Date.now() + intervalMs, nowIso(), task.id).run();
-    await publishEntry(env, {
-      level: "error",
-      source: "task",
-      taskId: task.id,
-      cfgId: task.cfg_id,
-      message: `\u6362 IP \u5931\u8D25\uFF1A${message}`
-    });
+    trace.publish({ level: "error", source: "task", message: `\u6362 IP \u5931\u8D25\uFF1A${message}` });
     return { ok: false, message };
   } finally {
+    await trace.flush();
     await env.DB.prepare("UPDATE task SET locked_until = NULL WHERE id = ? AND locked_until = ?").bind(taskId, lockUntil).run();
   }
 }
@@ -203677,18 +203656,7 @@ function resolveScope(c, row, body) {
 }
 __name(resolveScope, "resolveScope");
 function traceFor(c, cfgId) {
-  const buffer = [];
-  return {
-    cfgId,
-    publish: /* @__PURE__ */ __name((entry) => {
-      buffer.push({ id: crypto.randomUUID(), ts: Date.now(), ...entry, cfgId });
-    }, "publish"),
-    flush: /* @__PURE__ */ __name(async () => {
-      if (!buffer.length) return;
-      const entries = buffer.splice(0, buffer.length);
-      await publishEntriesBatch(c.env, entries);
-    }, "flush")
-  };
+  return bufferedTrace(c.env, { cfgId });
 }
 __name(traceFor, "traceFor");
 function clientIp(c) {

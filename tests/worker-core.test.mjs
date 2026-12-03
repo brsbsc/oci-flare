@@ -2760,4 +2760,46 @@ test("audit fix 6: OCI clients are built without a per-request circuit breaker",
   assert.equal(breakerTimers, 0);
 });
 
+// 记录发给 LogHub（Durable Object）的每一次请求
+function countingLogHub() {
+  const posts = [];
+  const stub = {
+    fetch: async (url, init) => {
+      posts.push({ path: new URL(url).pathname, body: JSON.parse(init.body) });
+      return new Response("ok");
+    },
+  };
+  return {
+    posts,
+    entries: () => posts.flatMap((x) => x.body.entries ?? [x.body]),
+    binding: { idFromName: () => "global", get: () => stub },
+  };
+}
 
+async function runCronTick(p) {
+  const tick = createExecCtx();
+  await worker.scheduled({ scheduledTime: 61_000 }, p.env, tick.ctx);
+  await tick.flush();
+}
+
+test("audit fix 7: a task run sends its log lines to LogHub in one batch, not one request per line", async () => {
+  const hub = countingLogHub();
+  const p = await bootPanel({ LOG_HUB: hub.binding });
+  await withMockFetch(
+    async (input, init) => {
+      const { method, path } = await readRequest(input, init);
+      const read = launchReadsMock(path, method);
+      if (read) return read;
+      return jsonResponse({ code: "InternalError", message: "Out of host capacity." }, 500);
+    },
+    async () => {
+      await createLaunchTask(p);
+      hub.posts.length = 0;
+      await runCronTick(p);
+    }
+  );
+  assert.ok(hub.posts.length <= 2, `one task run made ${hub.posts.length} Durable Object requests`);
+  const entries = hub.entries();
+  assert.ok(entries.some((e) => String(e.message).includes("容量不足")), "the log lines themselves must still arrive");
+  assert.ok(entries.every((e) => e.taskId && e.cfgId === p.cfg.id));
+});
