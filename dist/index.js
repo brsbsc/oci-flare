@@ -204413,6 +204413,11 @@ app.patch("/api/cfgs/:id", async (c) => {
 });
 app.delete("/api/cfgs/:id", async (c) => {
   const id = c.req.param("id");
+  // 中转链路记录是云上资源的唯一账本，没拆完就删配置会让这些资源再也无法从面板清理
+  const live = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM nlb_relay WHERE cfg_id = ? AND status != 'deleted'").bind(id).first();
+  if (live?.n) {
+    return Response.json({ error: "\u8BE5\u914D\u7F6E\u4E0B\u8FD8\u6709\u672A\u62C6\u9664\u7684\u8DE8\u533A\u4E2D\u8F6C\u94FE\u8DEF\uFF0C\u8BF7\u5148\u300C\u4E00\u952E\u62C6\u9664\u300D\u6216\u5220\u9664\u5931\u8D25\u8BB0\u5F55\u540E\u518D\u5220\u9664\u914D\u7F6E" }, { status: 409 });
+  }
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM task WHERE cfg_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM nlb_relay WHERE cfg_id = ?").bind(id),

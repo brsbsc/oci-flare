@@ -2668,4 +2668,30 @@ test("audit fix 3: a session token does not expose the password hash, and still 
   assert.equal((await apiJson(rotated, p.ctx, "/api/cfgs", { headers: p.auth })).status, 401);
 });
 
+test("audit fix 4: deleting a config is refused while one of its relays still owns cloud resources", async () => {
+  const p = await bootPanel();
+  p.db.relays.set("rly_live", {
+    cfg_id: p.cfg.id,
+    name: "kr-to-jp",
+    status: "active",
+    phase: "active",
+    region_a: "ap-seoul-1",
+    region_b: "ap-tokyo-1",
+    instance_b_id: "ocid1.instance.oc1..b",
+    state_json: JSON.stringify({ a: { nlbOwned: true, nlbId: "ocid1.networkloadbalancer.oc1..n" } }),
+  });
+
+  const refused = await apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}`, { method: "DELETE", headers: p.auth });
+  assert.equal(refused.status, 409);
+  assert.match(refused.data.error, /拆除/);
+  assert.ok(p.db.relays.has("rly_live"), "the ownership ledger must survive");
+  assert.ok(p.db.ociCfg.has(p.cfg.id));
+
+  p.db.relays.patch("rly_live", { status: "deleted" });
+  const removed = await apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}`, { method: "DELETE", headers: p.auth });
+  assert.equal(removed.status, 200);
+  assert.equal(p.db.ociCfg.has(p.cfg.id), false);
+  assert.equal(p.db.relays.has("rly_live"), false);
+});
+
 
