@@ -3063,4 +3063,40 @@ test("audit fix 20: changing the IP of an instance that holds a reserved public 
   assert.deepEqual(writes, [], "a reserved IP cannot be recovered once deleted");
 });
 
+test("audit fix 17: the CIDR filter keeps the first new IP inside the list, and DNS sync reports Cloudflare-level failures", async () => {
+  const p = await bootPanel();
+  await apiJson(p.env, p.ctx, "/api/sys", { method: "PUT", headers: p.auth, body: { key: "dns.cf_token", value: "cf-token" } });
+  const given = ["9.9.9.9", "152.67.3.4"];
+  let created = 0;
+  const res = await withMockFetch(
+    async (input, init) => {
+      const { u, method, path } = await readRequest(input, init);
+      if (u.hostname === "api.cloudflare.com") {
+        if (method === "GET" && u.pathname.endsWith("/zones")) {
+          return jsonResponse({ success: true, result: [{ id: "zone1", name: "example.com" }], result_info: { total_pages: 1 } });
+        }
+        if (method === "GET") return jsonResponse({ success: true, result: [] });
+        // Cloudflare 有时用 HTTP 200 + success:false 报错
+        return jsonResponse({ success: false, errors: [{ code: 81057, message: "Record already exists." }] });
+      }
+      if (path === "/vnicAttachments") return jsonResponse([{ vnicId: "vnic1", instanceId: "i", lifecycleState: "ATTACHED" }]);
+      if (path === "/vnics/vnic1") return jsonResponse({ id: "vnic1", isPrimary: true, privateIp: "10.0.0.2" });
+      if (path === "/privateIps") return jsonResponse([{ id: "pip1", isPrimary: true }]);
+      if (path === "/publicIps/actions/getByPrivateIpId") return jsonResponse({ code: "NotAuthorizedOrNotFound", message: "none" }, 404);
+      if (path === "/publicIps" && method === "POST") return jsonResponse({ id: `pub${created}`, ipAddress: given[created++] });
+      return jsonResponse({});
+    },
+    () =>
+      apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/instances/ocid1.instance.oc1..i/change-ip`, {
+        method: "POST",
+        headers: p.auth,
+        body: { cidrList: ["152.67.0.0/16"], dns: { record: "vm.example.com" } },
+      })
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.data.ip, "152.67.3.4");
+  assert.equal(res.data.attempts, 2);
+  assert.match(res.data.dns.error, /Record already exists/, "an HTTP 200 with success:false is still a failed DNS sync");
+});
+
 

@@ -1,5 +1,6 @@
 import { registerTgBot } from "./tg-bot.js";
 import { registerNetworkExt } from "./network-ext.js";
+import { parseIpv4, parseIpv4Cidr } from "./oci-nlb.js";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -201473,13 +201474,8 @@ async function batchLaunch(c, p) {
   }
   const password = (p.rootPassword ?? "").trim();
   const sshPublicKey = (p.sshPublicKey ?? "").trim();
-  if (!password && !sshPublicKey) throw new Error("\u8BF7\u63D0\u4F9B root \u5BC6\u7801\u6216 SSH \u516C\u94A5\uFF08\u4E8C\u9009\u4E00\uFF09");
-  if (password && !/^[A-Za-z0-9!@#$%^&*._+-]{6,64}$/.test(password)) {
-    throw new Error("root \u5BC6\u7801\u53EA\u5141\u8BB8\u5B57\u6BCD\u3001\u6570\u5B57\u548C !@#$%^&*._+- \uFF0C\u957F\u5EA6 6-64");
-  }
-  if (sshPublicKey && !/^(ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp\d{3})\s+[A-Za-z0-9+/=]{32,}/.test(sshPublicKey)) {
-    throw new Error("SSH \u516C\u94A5\u683C\u5F0F\u4E0D\u6B63\u786E");
-  }
+  const loginError = validateLogin(password, sshPublicKey);
+  if (loginError) throw new Error(loginError);
   const userDataBase64 = password ? toBase64(enc.encode(buildCloudInit(password))) : void 0;
   let subnets = await listSubnets(c);
   let networkCreated = false;
@@ -202027,24 +202023,13 @@ async function waitRelease(c, privateIpId, tries = 8) {
   return false;
 }
 __name(waitRelease, "waitRelease");
-function ipv4ToLong(ip) {
-  const parts = ip.split(".").map((x) => Number(x));
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return -1;
-  return (parts[0] << 24 >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3];
-}
-__name(ipv4ToLong, "ipv4ToLong");
 function ipInCidrs(ip, cidrs) {
-  const value = ipv4ToLong(ip);
-  if (value < 0) return false;
-  for (const cidr of cidrs) {
-    const [base, bitsRaw] = cidr.trim().split("/");
-    const bits = Number(bitsRaw);
-    const baseValue = ipv4ToLong(base);
-    if (baseValue < 0 || Number.isNaN(bits) || bits < 0 || bits > 32) continue;
-    const mask = bits === 0 ? 0 : 4294967295 << 32 - bits >>> 0;
-    if ((value & mask) === (baseValue & mask)) return true;
-  }
-  return false;
+  const value = parseIpv4(ip);
+  if (value === null) return false;
+  return cidrs.some((cidr) => {
+    const range = parseIpv4Cidr(cidr);
+    return range && value >= range.start && value <= range.end;
+  });
 }
 __name(ipInCidrs, "ipInCidrs");
 async function changePublicIp(c, instanceId, cidrList = []) {
@@ -202197,29 +202182,13 @@ async function sendTelegram(token, chatId, text) {
 __name(sendTelegram, "sendTelegram");
 async function syncCloudflareDns(token, zoneId, recordName, ip, proxied = false) {
   const type = ip.includes(":") ? "AAAA" : "A";
-  const base = `https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records`;
-  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-  const listRes = await fetch(`${base}?type=${type}&name=${encodeURIComponent(recordName)}`, { headers });
-  const list = await listRes.json().catch(() => ({}));
-  if (!listRes.ok) throw new Error(list?.errors?.[0]?.message || "\u67E5\u8BE2 Cloudflare \u8BB0\u5F55\u5931\u8D25");
-  const existing = list?.result?.[0];
+  const record = { type, name: recordName, content: ip, proxied, ttl: 1 };
+  const existing = (await listDnsRecords(token, zoneId, 1, 50, type, recordName)).items[0];
   if (existing) {
-    const res2 = await fetch(`${base}/${existing.id}`, {
-      method: "PUT",
-      headers,
-      body: JSON.stringify({ type, name: recordName, content: ip, proxied, ttl: 1 })
-    });
-    const data2 = await res2.json().catch(() => ({}));
-    if (!res2.ok) throw new Error(data2?.errors?.[0]?.message || "\u66F4\u65B0 DNS \u8BB0\u5F55\u5931\u8D25");
+    await updateDnsRecord(token, zoneId, existing.id, record);
     return { action: "updated", ip };
   }
-  const res = await fetch(base, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ type, name: recordName, content: ip, proxied, ttl: 1 })
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.errors?.[0]?.message || "\u521B\u5EFA DNS \u8BB0\u5F55\u5931\u8D25");
+  await createDnsRecord(token, zoneId, record);
   return { action: "created", ip };
 }
 __name(syncCloudflareDns, "syncCloudflareDns");
@@ -204604,29 +204573,6 @@ app.get("/api/oci-cidrs", async (c) => {
     return Response.json({ error: e?.message ?? String(e) }, { status: 400 });
   }
 });
-function publicIpTask(row) {
-  return {
-    id: row.id,
-    cfgId: row.cfg_id,
-    instanceId: row.instance_id,
-    instanceName: row.instance_name ?? "",
-    region: row.region,
-    compartmentId: row.compartment_id ?? "",
-    ipVersion: row.ip_version ?? "ipv4",
-    cidrList: parseCidrList(row.cidr_list),
-    intervalSec: row.interval_sec,
-    status: row.status,
-    changeCount: row.attempt_count,
-    lastIp: row.last_ip,
-    lastError: row.last_error,
-    dnsRecord: row.dns_record ?? "",
-    dnsZoneId: row.dns_zone_id ?? "",
-    dnsProxied: row.dns_proxied === 1,
-    nextRunAt: row.next_run_at,
-    createdAt: row.created_at
-  };
-}
-__name(publicIpTask, "publicIpTask");
 app.get("/api/ip-tasks", async (c) => {
   const page = Math.max(1, Number(c.req.query("page") ?? 1) || 1);
   const pageSize = Math.min(Math.max(Number(c.req.query("pageSize") ?? 20) || 20, 1), 100);
@@ -204649,7 +204595,7 @@ app.get("/api/cfgs/:id/ip-tasks", async (c) => {
   const { results } = await c.env.DB.prepare(
     "SELECT * FROM task WHERE cfg_id = ? AND type = 'ip' ORDER BY created_at DESC"
   ).bind(row.id).all();
-  return c.json({ items: (results ?? []).map(publicIpTask) });
+  return c.json({ items: (results ?? []).map(publicTask) });
 });
 app.post("/api/cfgs/:id/ip-tasks", async (c) => {
   const row = await getCfg(c.env, c.req.param("id"));
@@ -205467,7 +205413,7 @@ function publicTask(row) {
     status: row.status,
     // 换 IP 任务字段
     instanceId: row.instance_id,
-    instanceName: row.instance_name,
+    instanceName: row.instance_name ?? "",
     ipVersion: row.ip_version ?? "ipv4",
     cidrList: parseCidrList(row.cidr_list),
     changeCount: row.attempt_count ?? 0,
