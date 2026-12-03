@@ -204499,24 +204499,18 @@ app.get("/api/cfgs/:id/instances/:iid", withCfg(async (c, row) => {
   const item = await runTraced(traceFor(c, row.id), () => getInstanceDetail(clients, c.req.param("iid")));
   return c.json({ item });
 }));
-app.post("/api/cfgs/:id/instances/:iid/change-ip", withCfg(async (c, row) => {
+// 换 IPv4 与换 IPv6 只有「怎么换」不同，通知和 DNS 同步共用一套
+var changeIpRoute = /* @__PURE__ */ __name((version) => withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
-  const cidrs = (body.cidrList ?? []).map((x) => String(x).trim()).filter(Boolean);
+  const iid = c.req.param("iid");
   const { region, compartment } = resolveScope(c, row, body);
   const clients = await clientsFor(c.env, row, region, compartment);
   const result = await runTraced(
     traceFor(c, row.id),
-    () => changePublicIp(clients, c.req.param("iid"), cidrs)
+    () => version === "ipv6" ? changeIpv6(clients, iid) : changePublicIp(clients, iid, (body.cidrList ?? []).map((x) => String(x).trim()).filter(Boolean))
   );
-  const displayName = await getInstanceDisplayName(clients, c.req.param("iid"));
-  await notifyIpChanged(c.env, {
-    region,
-    cfgName: row.name,
-    instance: displayName || c.req.param("iid"),
-    instanceId: c.req.param("iid"),
-    ip: result.ip,
-    version: "ipv4"
-  });
+  const displayName = await getInstanceDisplayName(clients, iid);
+  await notifyIpChanged(c.env, { region, cfgName: row.name, instance: displayName || iid, instanceId: iid, ip: result.ip, version });
   const dnsBody = body.dns;
   if (!dnsBody?.record?.trim()) return c.json({ ...result, dns: null });
   try {
@@ -204528,7 +204522,9 @@ app.post("/api/cfgs/:id/instances/:iid/change-ip", withCfg(async (c, row) => {
   } catch (e) {
     return c.json({ ...result, dns: { error: e?.message ?? String(e) } });
   }
-}));
+}), "changeIpRoute");
+app.post("/api/cfgs/:id/instances/:iid/change-ip", changeIpRoute("ipv4"));
+app.post("/api/cfgs/:id/instances/:iid/change-ipv6", changeIpRoute("ipv6"));
 app.get("/api/oci-cidrs", async (c) => {
   const region = c.req.query("region") || c.env.DEFAULT_REGION || "ap-singapore-1";
   try {
@@ -204616,32 +204612,6 @@ app.post("/api/ip-tasks/:tid/run", async (c) => {
   const result = await runIpTaskOnce(c.env, c.req.param("tid"), { force: true });
   return c.json(result);
 });
-app.post("/api/cfgs/:id/instances/:iid/change-ipv6", withCfg(async (c, row) => {
-  const body = await c.req.json().catch(() => ({}));
-  const { region, compartment } = resolveScope(c, row, body);
-  const clients = await clientsFor(c.env, row, region, compartment);
-  const result = await runTraced(traceFor(c, row.id), () => changeIpv6(clients, c.req.param("iid")));
-  const displayName = await getInstanceDisplayName(clients, c.req.param("iid"));
-  await notifyIpChanged(c.env, {
-    region,
-    cfgName: row.name,
-    instance: displayName || c.req.param("iid"),
-    instanceId: c.req.param("iid"),
-    ip: result.ip,
-    version: "ipv6"
-  });
-  const dnsBody = body.dns;
-  if (!dnsBody?.record?.trim()) return c.json({ ...result, dns: null });
-  try {
-    const dns = await syncDnsRecord(c.env, dnsBody.record, result.ip, {
-      zoneId: dnsBody.zoneId,
-      proxied: dnsBody.proxied === true
-    });
-    return c.json({ ...result, dns });
-  } catch (e) {
-    return c.json({ ...result, dns: { error: e?.message ?? String(e) } });
-  }
-}));
 app.post("/api/cfgs/:id/instances/:iid/ipv6", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
   const { region, compartment } = resolveScope(c, row, body);
