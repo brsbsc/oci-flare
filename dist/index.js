@@ -202819,7 +202819,8 @@ __name(installOciFetchTracer, "installOciFetchTracer");
 // src/lib/runner.ts
 var MAX_TASKS_PER_RUN = 5;
 var MAX_LAUNCH_PER_TASK = 3;
-var LOCK_MS = 12e4;
+// 与 Cron 单次最长运行时间（15 分钟）一致：锁不会在本轮还在跑时过期，避免下一轮重入导致多开
+var LOCK_MS = 15 * 60 * 1e3;
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString();
 }

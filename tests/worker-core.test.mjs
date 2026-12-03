@@ -2583,4 +2583,72 @@ test("audit fix 1: a freshly created default network gets a 0.0.0.0/0 route to i
   assert.equal(igwLists, 1, "must not poll for an Internet Gateway that nobody is creating");
 });
 
+// 抢机任务常用的 OCI 只读接口；命中返回 Response，否则返回 null 交给调用方处理
+function launchReadsMock(path, method) {
+  if (method !== "GET") return null;
+  if (path === "/availabilityDomains") return jsonResponse([{ name: "AD-1" }, { name: "AD-2" }, { name: "AD-3" }]);
+  if (path === "/images") return jsonResponse([{ id: "ocid1.image.oc1..img", lifecycleState: "AVAILABLE" }]);
+  if (path === "/subnets") {
+    return jsonResponse([{ id: "ocid1.subnet.oc1..s", displayName: "s", vcnId: "ocid1.vcn.oc1..v", lifecycleState: "AVAILABLE" }]);
+  }
+  if (path === "/vcns") return jsonResponse([{ id: "ocid1.vcn.oc1..v", displayName: "v" }]);
+  return null;
+}
+
+async function createLaunchTask(p, overrides = {}) {
+  const res = await apiJson(p.env, p.ctx, "/api/tasks", {
+    method: "POST",
+    headers: p.auth,
+    body: { cfgId: p.cfg.id, shape: "ARM", ocpus: 1, memoryGb: 6, targetCount: 1, rootPassword: "Passw0rd!x", ...overrides },
+  });
+  assert.equal(res.status, 200);
+  return res.data.id;
+}
+
+test("audit fix 2: a task run that outlives two minutes is not re-entered by the next cron tick", async () => {
+  const p = await bootPanel();
+  let launches = 0;
+  let releaseFirstLaunch;
+  const firstLaunchGate = new Promise((r) => {
+    releaseFirstLaunch = r;
+  });
+  const realNow = Date.now;
+  let clockOffset = 0;
+  Date.now = () => realNow() + clockOffset;
+  try {
+    await withMockFetch(
+      async (input, init) => {
+        const { method, path } = await readRequest(input, init);
+        const read = launchReadsMock(path, method);
+        if (read) return read;
+        if (path === "/instances" && method === "POST") {
+          const mine = ++launches;
+          if (mine === 1) await firstLaunchGate;
+          return jsonResponse({ id: `ocid1.instance.oc1..i${mine}`, displayName: `vm${mine}` });
+        }
+        return jsonResponse({});
+      },
+      async () => {
+        await createLaunchTask(p, { availabilityDomain: "AD-1" });
+        const tick1 = createExecCtx();
+        await worker.scheduled({ scheduledTime: 61_000 }, p.env, tick1.ctx);
+        for (let i = 0; i < 400 && launches < 1; i++) await new Promise((r) => setTimeout(r, 5));
+        assert.equal(launches, 1, "the first run must be parked inside its launch call");
+
+        clockOffset = 121_000;
+        const tick2 = createExecCtx();
+        await worker.scheduled({ scheduledTime: 121_000 }, p.env, tick2.ctx);
+        await tick2.flush();
+
+        releaseFirstLaunch();
+        await tick1.flush();
+        await p.exec.flush();
+      }
+    );
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(launches, 1, "target is 1 instance: an overlapping second run must not launch another");
+});
+
 
