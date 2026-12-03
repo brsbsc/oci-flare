@@ -3010,4 +3010,28 @@ test("audit fix 10: deleting a security rule by index is refused when a differen
   );
 });
 
-
+test("audit fix 11: only Flex shapes send a shapeConfig; fixed shapes such as E2.1.Micro must not", async () => {
+  const p = await bootPanel();
+  const launches = [];
+  await withMockFetch(
+    async (input, init) => {
+      const { method, path, body } = await readRequest(input, init);
+      const read = launchReadsMock(path, method);
+      if (read) return read;
+      if (path === "/instances" && method === "POST") {
+        launches.push(body);
+        return jsonResponse({ id: `ocid1.instance.oc1..i${launches.length}`, displayName: "vm" });
+      }
+      return jsonResponse({});
+    },
+    async () => {
+      // 任务表单选 AMD 时不会改掉默认的 1 核 6G，后端不能把它当成自定义规格发给 OCI
+      await createLaunchTask(p, { shape: "AMD", ocpus: 1, memoryGb: 6, availabilityDomain: "AD-1" });
+      await createLaunchTask(p, { shape: "ARM", ocpus: 2, memoryGb: 12, availabilityDomain: "AD-1" });
+      await runCronTick(p);
+    }
+  );
+  const byShape = Object.fromEntries(launches.map((l) => [l.shape, l]));
+  assert.equal(byShape["VM.Standard.E2.1.Micro"].shapeConfig, undefined);
+  assert.deepEqual(byShape["VM.Standard.A1.Flex"].shapeConfig, { ocpus: 2, memoryInGBs: 12 });
+});

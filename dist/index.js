@@ -200661,7 +200661,8 @@ async function launchInstance(c, p) {
     compartmentId: c.compartmentId,
     ...p.displayName ? { displayName: p.displayName } : {},
     shape: p.shape,
-    shapeConfig: p.ocpus && p.memoryGb ? { ocpus: p.ocpus, memoryInGBs: p.memoryGb } : void 0,
+    // 只有 Flex 规格能自定义核数和内存；固定规格（如 E2.1.Micro）带上 shapeConfig 会被 OCI 拒绝
+    shapeConfig: p.shape.endsWith(".Flex") && p.ocpus && p.memoryGb ? { ocpus: p.ocpus, memoryInGBs: p.memoryGb } : void 0,
     sourceDetails: {
       sourceType: "image",
       imageId: p.imageId,
