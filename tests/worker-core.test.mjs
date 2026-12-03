@@ -2651,4 +2651,21 @@ test("audit fix 2: a task run that outlives two minutes is not re-entered by the
   assert.equal(launches, 1, "target is 1 instance: an overlapping second run must not launch another");
 });
 
+test("audit fix 3: a session token does not expose the password hash, and still dies when the password changes", async () => {
+  const p = await bootPanel();
+  const payload = JSON.parse(Buffer.from(p.token.split(".")[0], "base64url").toString());
+  const passwordDigest = nodeCrypto
+    .createHash("sha256")
+    .update(`auth.password.v1:${p.env.AUTH_PASSWORD}`)
+    .digest("base64url");
+  assert.ok(
+    !payload.ver.includes(passwordDigest.slice(0, 16)),
+    "anyone holding a token could brute-force the password offline if its hash is embedded"
+  );
+
+  assert.equal((await apiJson(p.env, p.ctx, "/api/cfgs", { headers: p.auth })).status, 200);
+  const rotated = { ...p.env, AUTH_PASSWORD: "AnotherPassword#2027" };
+  assert.equal((await apiJson(rotated, p.ctx, "/api/cfgs", { headers: p.auth })).status, 401);
+});
+
 

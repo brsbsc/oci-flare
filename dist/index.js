@@ -203591,8 +203591,9 @@ async function rotateSessionVersion(env) {
 }
 __name(rotateSessionVersion, "rotateSessionVersion");
 async function authVersion(env) {
-  const pwd = (await expectedPasswordHash(env)).slice(0, 32);
-  return `${pwd}.${await sessionVersion(env)}`;
+  // 令牌内容是明文：版本号要混入服务端密钥再取摘要，不能把密码哈希原样带出去
+  const mixed = `${await authSecret(env)}:${await expectedPasswordHash(env)}:${await sessionVersion(env)}`;
+  return (await passwordHash(mixed)).slice(0, 32);
 }
 __name(authVersion, "authVersion");
 function badRequest(message) {
