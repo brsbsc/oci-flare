@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createSqliteD1 } from "./d1.mjs";
 import {
   constantTimeEqual,
   escapeHtml,
@@ -1668,81 +1669,9 @@ test("Security hygiene: unknown callback_data does not throw, and long HTML outp
 });
 
 function createInMemoryD1(initialRows = []) {
-  const rows = new Map(initialRows.map((r) => [r.key, { ...r }]));
-  return {
-    rows,
-    prepare(sql) {
-      let args = [];
-      const stmt = {
-        bind(...params) {
-          args = params;
-          return stmt;
-        },
-        async first() {
-          const allRes = await stmt.all();
-          return allRes.results[0] ?? null;
-        },
-        async all() {
-          if (sql.includes("FROM task")) {
-            return { results: [] };
-          }
-          if (sql.startsWith("SELECT value FROM sys_cfg WHERE key = ?")) {
-            const row = rows.get(args[0]);
-            return { results: row ? [{ value: row.value }] : [] };
-          }
-          if (sql.startsWith("SELECT key, value, updated_at FROM sys_cfg")) {
-            return { results: Array.from(rows.values()).map((r) => ({ ...r })) };
-          }
-          if (sql.startsWith("SELECT key, value FROM sys_cfg WHERE key LIKE ?")) {
-            const prefix = String(args[0] ?? "").replace(/%$/, "");
-            const matched = Array.from(rows.values())
-              .filter((r) => r.key.startsWith(prefix))
-              .map((r) => ({ key: r.key, value: r.value }));
-            return { results: matched };
-          }
-          throw new Error(`Unsupported D1 all() SQL in test mock: ${sql}`);
-        },
-        async run() {
-          if (sql.includes("INSERT INTO sys_cfg") && sql.includes("ON CONFLICT(key) DO UPDATE")) {
-            const [key, value, updated_at] = args;
-            rows.set(key, { key, value, updated_at });
-            return { meta: { changes: 1 } };
-          }
-          if (sql.includes("INSERT OR IGNORE INTO sys_cfg")) {
-            const [key, value, updated_at] = args;
-            if (!rows.has(key)) {
-              rows.set(key, { key, value, updated_at });
-              return { meta: { changes: 1 } };
-            }
-            return { meta: { changes: 0 } };
-          }
-          if (sql.startsWith("DELETE FROM sys_cfg WHERE key = ?")) {
-            const existed = rows.delete(args[0]);
-            return { meta: { changes: existed ? 1 : 0 } };
-          }
-          if (sql.includes("DELETE FROM sys_cfg WHERE key LIKE 'vnc.session:%'")) {
-            return { meta: { changes: 0 } };
-          }
-          if (sql.includes("DELETE FROM sys_cfg WHERE key LIKE 'google.used:%'")) {
-            return { meta: { changes: 0 } };
-          }
-          if (sql.includes("DELETE FROM sys_cfg WHERE key LIKE 'tg.imap:%'")) {
-            const cutoff = String(args[0] ?? "");
-            let changes = 0;
-            for (const [k, v] of rows.entries()) {
-              if (k.startsWith("tg.imap:") && String(v.updated_at || "") < cutoff) {
-                rows.delete(k);
-                changes += 1;
-              }
-            }
-            return { meta: { changes } };
-          }
-          throw new Error(`Unsupported D1 run() SQL in test mock: ${sql}`);
-        },
-      };
-      return stmt;
-    },
-  };
+  const db = createSqliteD1();
+  for (const r of initialRows) db.sysCfg.set(r.key, r);
+  return { prepare: db.prepare, batch: db.batch, rows: db.sysCfg };
 }
 
 test("dist/index.js hooks registerTgBot, SYS_DEFS hidden keys, PUBLIC_API_PATHS, and tg.imap:% cleanup cleanly", () => {

@@ -343,7 +343,7 @@ Allow group <你的组名> to inspect limits in tenancy
 └── wrangler.import.toml   # 无 D1 声明的手动导入配置
 ```
 
-本地运行全量自动化测试（需 Node.js 20+）：
+本地运行全量自动化测试（需 Node.js 22.13+，测试用内置的 `node:sqlite` 真实执行 SQL）：
 
 ```bash
 npm test

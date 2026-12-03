@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createSqliteD1 } from "./d1.mjs";
 import {
   NLB_ENDPOINT_TEMPLATE,
   createNlbClient,
@@ -270,91 +271,8 @@ function createTestApp() {
 }
 
 function createRelayD1() {
-  const cfgs = new Map();
-  const relays = new Map();
-  const sysCfg = new Map();
-  const prepare = (rawSql) => {
-    const sql = rawSql.replace(/\s+/g, " ").trim();
-    let args = [];
-    const stmt = {
-      sql,
-      bind(...p) { args = p; return stmt; },
-      async first() {
-        const res = await stmt.all();
-        return res.results?.[0] ?? null;
-      },
-      async all() {
-        if (sql === "SELECT * FROM nlb_relay WHERE cfg_id = ? ORDER BY created_at DESC") {
-          const results = [...relays.values()]
-            .filter((r) => r.cfg_id === args[0])
-            .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
-            .map((r) => ({ ...r }));
-          return { results };
-        }
-        if (sql === "SELECT * FROM nlb_relay WHERE id = ? AND cfg_id = ?") {
-          const r = relays.get(args[0]);
-          return { results: r && r.cfg_id === args[1] ? [{ ...r }] : [] };
-        }
-        if (sql === "SELECT id, state_json FROM nlb_relay WHERE cfg_id = ? AND id != ? AND status != 'deleted'") {
-          const results = [...relays.values()]
-            .filter((r) => r.cfg_id === args[0] && r.id !== args[1] && r.status !== "deleted")
-            .map((r) => ({ id: r.id, state_json: r.state_json }));
-          return { results };
-        }
-        throw new Error(`Unexpected all SQL: ${sql}`);
-      },
-      async run() {
-        if (sql.startsWith("UPDATE oci_cfg SET regions = ?, updated_at = ? WHERE id = ?")) {
-          const c = cfgs.get(args[2]);
-          if (c) { c.regions = args[0]; c.updated_at = args[1]; }
-          return { meta: { changes: c ? 1 : 0 } };
-        }
-        if (sql.startsWith("INSERT INTO nlb_relay")) {
-          const row = {
-            id: args[0], cfg_id: args[1], name: args[2], status: args[3], phase: args[4],
-            region_a: args[5], region_b: args[6], instance_b_id: args[7],
-            nlb_public_ipv4: args[8], nlb_public_ipv6: args[9], state_json: args[10],
-            last_error: args[11], locked_until: args[12], created_at: args[13], updated_at: args[14],
-          };
-          relays.set(row.id, row);
-          return { meta: { changes: 1 } };
-        }
-        if (sql === "UPDATE nlb_relay SET locked_until = ? WHERE id = ? AND cfg_id = ? AND (locked_until IS NULL OR locked_until < ?)") {
-          const r = relays.get(args[1]);
-          if (!r || r.cfg_id !== args[2]) return { meta: { changes: 0 } };
-          if (r.locked_until !== null && r.locked_until >= args[3]) return { meta: { changes: 0 } };
-          r.locked_until = args[0];
-          return { meta: { changes: 1 } };
-        }
-        if (sql === "UPDATE nlb_relay SET locked_until = NULL WHERE id = ? AND locked_until = ?") {
-          const r = relays.get(args[0]);
-          if (!r || r.locked_until !== args[1]) return { meta: { changes: 0 } };
-          r.locked_until = null;
-          return { meta: { changes: 1 } };
-        }
-        if (sql.startsWith("UPDATE nlb_relay SET status = ?, phase = ?, nlb_public_ipv4 = ?, nlb_public_ipv6 = ?, state_json = ?, last_error = ?, updated_at = ? WHERE id = ? AND cfg_id = ?")) {
-          const r = relays.get(args[7]);
-          if (!r || r.cfg_id !== args[8]) return { meta: { changes: 0 } };
-          if (sql.includes("AND locked_until = ?") && r.locked_until !== args[9]) {
-            return { meta: { changes: 0 } };
-          }
-          r.status = args[0]; r.phase = args[1]; r.nlb_public_ipv4 = args[2];
-          r.nlb_public_ipv6 = args[3]; r.state_json = args[4]; r.last_error = args[5];
-          r.updated_at = args[6];
-          return { meta: { changes: 1 } };
-        }
-        if (sql === "DELETE FROM nlb_relay WHERE id = ? AND cfg_id = ?") {
-          const r = relays.get(args[0]);
-          if (!r || r.cfg_id !== args[1]) return { meta: { changes: 0 } };
-          relays.delete(args[0]);
-          return { meta: { changes: 1 } };
-        }
-        throw new Error(`Unexpected run SQL: ${sql}`);
-      },
-    };
-    return stmt;
-  };
-  return { prepare, cfgs, relays, sysCfg };
+  const db = createSqliteD1();
+  return { prepare: db.prepare, cfgs: db.ociCfg, relays: db.relays, sysCfg: new Map() };
 }
 
 test("Generic network APIs: route tables filter SGW targets, DRG/RPC validates peer OCID, NLB list uses 1 subrequest, region subscription routes to Home Region", async () => {
@@ -648,13 +566,13 @@ test("Generic network APIs: route tables filter SGW targets, DRG/RPC validates p
   assert.equal(catData.homeRegion, "us-sanjose-1");
   assert.equal(catData.subscribed.find((r) => r.regionName === "ap-osaka-1").status, "IN_PROGRESS");
   // GET /region-catalog must NOT overwrite oci_cfg.regions when nothing is missing
-  assert.deepEqual(JSON.parse(cfgRow.regions), ["us-sanjose-1", "ap-osaka-1"]);
+  assert.deepEqual(JSON.parse(db.cfgs.get(cfgRow.id).regions), ["us-sanjose-1", "ap-osaka-1"]);
 
   // Self-heal: if D1 oci_cfg.regions lost an active subscribed region (e.g. overwritten during OCI lag), GET /region-catalog restores it additively
-  cfgRow.regions = JSON.stringify(["us-sanjose-1"]);
+  db.cfgs.patch(cfgRow.id, { regions: JSON.stringify(["us-sanjose-1"]) });
   const healRes = await app.request("/api/cfgs/cfg_test1/region-catalog", {}, env);
   assert.equal(healRes.status, 200);
-  assert.deepEqual(JSON.parse(cfgRow.regions), ["us-sanjose-1", "ap-osaka-1"]);
+  assert.deepEqual(JSON.parse(db.cfgs.get(cfgRow.id).regions), ["us-sanjose-1", "ap-osaka-1"]);
 
   const badSub = await app.request("/api/cfgs/cfg_test1/region-subscriptions?region=ap-osaka-1", {
     method: "POST",
@@ -669,8 +587,8 @@ test("Generic network APIs: route tables filter SGW targets, DRG/RPC validates p
   assert.equal(okSub.status, 200);
   assert.equal(regionSubRegionCalled, "us-sanjose-1");
   assert.equal(regionSubDetails.createRegionSubscriptionDetails.regionKey, "YNY");
-  assert.ok(JSON.parse(cfgRow.regions).includes("ap-chuncheon-1"));
-  assert.ok(JSON.parse(cfgRow.regions).includes("ap-osaka-1"));
+  assert.ok(JSON.parse(db.cfgs.get(cfgRow.id).regions).includes("ap-chuncheon-1"));
+  assert.ok(JSON.parse(db.cfgs.get(cfgRow.id).regions).includes("ap-osaka-1"));
 });
 
 import worker from "../dist/index.js";
@@ -1274,10 +1192,10 @@ test("Cross-region NLB relay 5+4 state machine: cross-compartment DRG reuse, IPv
   assert.equal(relay1.phase, "prep_net");
 
   // Concurrency lock test: simulate active lock -> returns locked: true
-  db.relays.get(relay1.id).locked_until = Date.now() + 60000;
+  db.relays.patch(relay1.id, { locked_until: Date.now() + 60000 });
   const lockedRes = await app.request(`/api/cfgs/cfg_relay1/relays/${relay1.id}/step`, { method: "POST" }, env);
   assert.equal((await lockedRes.json()).locked, true);
-  db.relays.get(relay1.id).locked_until = null;
+  db.relays.patch(relay1.id, { locked_until: null });
 
   // Inject transient failure during routes_sec to test fail + /retry resume
   state.failNextRouteUpdate = true;
@@ -1558,11 +1476,10 @@ test("Review regressions: prep_net partial failure, rpc NEW guard, lock 409, sha
   assert.equal(blockedDel.status, 400);
 
   // Lock contention guard: while locked_until > Date.now(), /retry and /teardown MUST return 409, and /dns rejects non-active
-  const rawR1 = db.relays.get(r1Id);
-  rawR1.locked_until = Date.now() + 30000;
+  db.relays.patch(r1Id, { locked_until: Date.now() + 30000 });
   assert.equal((await app.request(`/api/cfgs/cfg_reg1/relays/${r1Id}/retry`, { method: "POST" }, env)).status, 409);
   assert.equal((await app.request(`/api/cfgs/cfg_reg1/relays/${r1Id}/teardown`, { method: "POST", body: {} }, env)).status, 409);
-  rawR1.locked_until = null;
+  db.relays.patch(r1Id, { locked_until: null });
   assert.equal((await app.request(`/api/cfgs/cfg_reg1/relays/${r1Id}/dns`, { method: "POST", body: { record: "a.example.com" } }, env)).status, 400);
 
   // Resume Relay #1 (with 2 transient OCI 401 auth-service blips on A-region DRG attach) -> auto-retries without failing, reuses SAME VCN & connects RPC once
