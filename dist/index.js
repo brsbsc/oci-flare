@@ -200804,6 +200804,11 @@ function portRangeOf(r) {
   return range.min === range.max ? String(range.min) : `${range.min}-${range.max}`;
 }
 __name(portRangeOf, "portRangeOf");
+// 规则的「指纹」：页面删除时原样带回，后端据此核对该序号上还是不是页面当时展示的那条规则
+function securityRuleKey(r, direction) {
+  return [r.protocol, direction === "ingress" ? r.source : r.destination, portRangeOf(r), r.icmpOptions?.type, r.icmpOptions?.code].map((x) => x ?? "").join("|");
+}
+__name(securityRuleKey, "securityRuleKey");
 function buildRule(input, direction) {
   const protocol = input.protocol || "6";
   const target = direction === "ingress" ? input.source || "0.0.0.0/0" : input.destination || "0.0.0.0/0";
@@ -200859,13 +200864,17 @@ async function addSecurityRule(c, securityListId, input) {
   return { added: true };
 }
 __name(addSecurityRule, "addSecurityRule");
-async function removeSecurityRule(c, securityListId, direction, index) {
+async function removeSecurityRule(c, securityListId, direction, index, expectedKey) {
   const current = (await c.vnet.getSecurityList({ securityListId })).securityList;
   if (!current) throw new Error("\u5B89\u5168\u5217\u8868\u4E0D\u5B58\u5728");
   const ingress = [...current.ingressSecurityRules ?? []];
   const egress = [...current.egressSecurityRules ?? []];
   const target = direction === "ingress" ? ingress : egress;
   if (index < 0 || index >= target.length) throw new Error("\u89C4\u5219\u7D22\u5F15\u4E0D\u5B58\u5728");
+  // 页面加载后规则可能已被别处改动（另一个标签页、拆除中转链路），序号会错位，不核对就会删错
+  if (expectedKey && securityRuleKey(target[index], direction) !== expectedKey) {
+    throw new Error("\u5B89\u5168\u89C4\u5219\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+  }
   target.splice(index, 1);
   await c.vnet.updateSecurityList({
     securityListId,
@@ -200877,6 +200886,7 @@ async function getSecurityListDetail(c, securityListId) {
   const sl = (await c.vnet.getSecurityList({ securityListId })).securityList;
   if (!sl) throw new Error("\u5B89\u5168\u5217\u8868\u4E0D\u5B58\u5728");
   const toView = /* @__PURE__ */ __name((r, direction) => ({
+    key: securityRuleKey(r, direction),
     direction,
     protocol: r.protocol ?? "",
     protocolLabel: protocolLabel(r.protocol ?? ""),
@@ -205388,7 +205398,7 @@ app.delete("/api/cfgs/:id/security-lists/:sid/rules", async (c) => {
     const clients = await clientsFor(c.env, row, region, compartment);
     await runTraced(
       traceFor(c, row.id),
-      () => removeSecurityRule(clients, c.req.param("sid"), direction, index)
+      () => removeSecurityRule(clients, c.req.param("sid"), direction, index, c.req.query("expect"))
     );
     return c.json({ ok: true });
   } catch (e) {

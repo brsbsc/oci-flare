@@ -224,7 +224,7 @@ const NetworkView = defineComponent({
       }
     }
 
-    async function onRemoveSecRule(idx) {
+    async function onRemoveSecRule(rule) {
       const ok = await confirm({
         title: "删除安全规则",
         message: `确定删除该${secDir.value === "ingress" ? "入站" : "出站"}规则？`,
@@ -233,7 +233,7 @@ const NetworkView = defineComponent({
       });
       if (!ok) return;
       try {
-        await api.removeSecurityRule(cfgId.value, secId.value, secDir.value, idx, region.value || undefined, compartment.value || undefined);
+        await api.removeSecurityRule(cfgId.value, secId.value, secDir.value, rule.index, region.value || undefined, compartment.value || undefined, rule.key);
         toast("已删除", "success");
         await loadSecList();
       } catch (e) {
@@ -482,7 +482,7 @@ const NetworkView = defineComponent({
                                     type: "button",
                                     class: "net-icon-btn text-slate-500 hover:text-rose-300",
                                     "aria-label": `删除安全规则 ${r.protocolLabel} ${r.target}`,
-                                    onClick: () => onRemoveSecRule(r.index),
+                                    onClick: () => onRemoveSecRule(r),
                                   },
                                   [h(unref(TrashIcon), { class: "size-3", "aria-hidden": "true" })]
                                 ),

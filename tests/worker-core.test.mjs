@@ -2960,4 +2960,54 @@ test("audit fix 9: wrong TOTP codes and Telegram alerts are capped globally, so 
   );
 });
 
+test("audit fix 10: deleting a security rule by index is refused when a different rule now sits at that index", async () => {
+  const p = await bootPanel();
+  const tcp = (port) => ({ protocol: "6", source: "0.0.0.0/0", tcpOptions: { destinationPortRange: { min: port, max: port } } });
+  let ingress = [tcp(22), tcp(80), tcp(443)];
+  const updates = [];
+  // 用前端核心包里真实的 API 客户端发请求，连同它拼出来的查询参数一起验证
+  const client = loadFrontendApiClient(
+    (relUrl, init) => worker.fetch(new Request(`https://panel.example.com${relUrl}`, init), p.env, p.ctx),
+    p.token
+  );
+  await withMockFetch(
+    async (input, init) => {
+      const { method, path, body } = await readRequest(input, init);
+      if (path === "/securityLists/sl1" && method === "GET") {
+        return jsonResponse({ id: "sl1", ingressSecurityRules: ingress, egressSecurityRules: [] });
+      }
+      if (path === "/securityLists/sl1" && method === "PUT") {
+        updates.push(body);
+        ingress = body.ingressSecurityRules;
+        return jsonResponse({ id: "sl1" });
+      }
+      return jsonResponse({});
+    },
+    async () => {
+      const detail = await apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/security-lists/sl1`, { headers: p.auth });
+      const http = detail.data.item.ingress[1];
+      assert.equal(http.portRange, "80");
+
+      // 页面加载之后，别处删掉了第一条规则：序号 1 现在指向的是 443
+      ingress = ingress.slice(1);
+      await assert.rejects(
+        client.removeSecurityRule(p.cfg.id, "sl1", "ingress", 1, undefined, undefined, http.key),
+        /刷新/
+      );
+      assert.equal(updates.length, 0, "the rule that slid into index 1 (443) must not be deleted");
+
+      await client.removeSecurityRule(p.cfg.id, "sl1", "ingress", 0, undefined, undefined, http.key);
+      assert.deepEqual(
+        updates[0].ingressSecurityRules.map((r) => r.tcpOptions.destinationPortRange.min),
+        [443]
+      );
+    }
+  );
+  assert.match(
+    fs.readFileSync("web-dist/assets/NetworkView-B5MET1oN.js", "utf8"),
+    /removeSecurityRule\([^;]*rule\.key\)/,
+    "the page must send the rule it showed, not just its index"
+  );
+});
+
 
