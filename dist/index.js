@@ -202061,6 +202061,9 @@ async function changePublicIp(c, instanceId, cidrList = []) {
   }
   const privateIpId = target.id;
   const current = await getPublicIpOfPrivateIp(c, privateIpId);
+  if (current?.lifetime === "RESERVED") {
+    throw new Error("该实例绑定的是保留公网 IP，删除后无法找回；请先在 OCI 控制台解绑保留 IP 后再换 IP");
+  }
   if (current?.id) {
     await c.vnet.deletePublicIp({ publicIpId: current.id }).catch(() => void 0);
     await waitRelease(c, privateIpId);

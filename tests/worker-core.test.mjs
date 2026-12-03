@@ -3035,3 +3035,32 @@ test("audit fix 11: only Flex shapes send a shapeConfig; fixed shapes such as E2
   assert.equal(byShape["VM.Standard.E2.1.Micro"].shapeConfig, undefined);
   assert.deepEqual(byShape["VM.Standard.A1.Flex"].shapeConfig, { ocpus: 2, memoryInGBs: 12 });
 });
+
+test("audit fix 20: changing the IP of an instance that holds a reserved public IP is refused, not deleted", async () => {
+  const p = await bootPanel();
+  const writes = [];
+  const res = await withMockFetch(
+    async (input, init) => {
+      const { method, path } = await readRequest(input, init);
+      if (method === "DELETE" || path === "/publicIps") writes.push(`${method} ${path}`);
+      if (path === "/vnicAttachments") return jsonResponse([{ vnicId: "vnic1", instanceId: "i", lifecycleState: "ATTACHED" }]);
+      if (path === "/vnics/vnic1") return jsonResponse({ id: "vnic1", isPrimary: true, privateIp: "10.0.0.2" });
+      if (path === "/privateIps") return jsonResponse([{ id: "pip1", isPrimary: true }]);
+      if (path === "/publicIps/actions/getByPrivateIpId") {
+        return jsonResponse({ id: "ocid1.publicip.oc1..reserved", ipAddress: "140.1.2.3", lifetime: "RESERVED" });
+      }
+      return jsonResponse({});
+    },
+    () =>
+      apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/instances/ocid1.instance.oc1..i/change-ip`, {
+        method: "POST",
+        headers: p.auth,
+        body: {},
+      })
+  );
+  assert.equal(res.status, 400);
+  assert.match(res.data.error, /保留/);
+  assert.deepEqual(writes, [], "a reserved IP cannot be recovered once deleted");
+});
+
+
