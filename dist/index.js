@@ -200917,15 +200917,6 @@ function firstSubnetIpv6Cidr(block) {
   return `${groups.slice(0, 4).join(":")}::/64`;
 }
 __name(firstSubnetIpv6Cidr, "firstSubnetIpv6Cidr");
-async function waitFor(fn, tries = 6, delayMs = 1500) {
-  for (let i = 0; i < tries; i++) {
-    const result = await fn();
-    if (result) return result;
-    await new Promise((r) => setTimeout(r, delayMs));
-  }
-  return null;
-}
-__name(waitFor, "waitFor");
 async function ensureDefaultNetwork(c, opts = {}) {
   const vcnCidr = opts.vcnCidr || "10.0.0.0/16";
   const subnetCidr = opts.subnetCidr || "10.0.0.0/24";
@@ -200954,11 +200945,8 @@ async function ensureDefaultNetwork(c, opts = {}) {
   }
   if (!vcn?.id) throw new Error("\u521B\u5EFA VCN \u5931\u8D25");
   const vcnId = vcn.id;
-  const igws = await waitFor(async () => {
-    const list = await listAll((page) => c.vnet.listInternetGateways({ compartmentId: c.compartmentId, vcnId, page }));
-    return list.length ? list : null;
-  });
-  let igw = (igws ?? [])[0];
+  const igws = await listAll((page) => c.vnet.listInternetGateways({ compartmentId: c.compartmentId, vcnId, page }));
+  let igw = igws[0];
   if (igw?.id) {
     reused.push(`IGW(${igw.displayName})`);
   } else {
@@ -200974,17 +200962,18 @@ async function ensureDefaultNetwork(c, opts = {}) {
     if (!igw?.id) throw new Error("\u521B\u5EFA Internet Gateway \u5931\u8D25");
     created.push("IGW");
   }
+  // 每个 VCN 都自带一张默认路由表（新建时没有规则）和一张默认安全列表，直接复用
   const rtList = await listAll((page) => c.vnet.listRouteTables({ compartmentId: c.compartmentId, vcnId, page }));
-  let routeTable = rtList[0];
-  if (routeTable?.id) {
-    reused.push(`RouteTable(${routeTable.displayName})`);
-  } else {
-    const resp = await c.vnet.createRouteTable({
-      createRouteTableDetails: {
-        compartmentId: c.compartmentId,
-        vcnId,
-        freeformTags: tags,
+  const routeTable = rtList.find((r) => r.id === vcn.defaultRouteTableId) ?? rtList[0];
+  if (!routeTable?.id) throw new Error("\u672A\u627E\u5230 VCN \u7684\u9ED8\u8BA4\u8DEF\u7531\u8868");
+  reused.push(`RouteTable(${routeTable.displayName})`);
+  const routeRules = routeTable.routeRules ?? [];
+  if (!routeRules.some((r) => (r.destination ?? r.cidrBlock) === "0.0.0.0/0")) {
+    await c.vnet.updateRouteTable({
+      rtId: routeTable.id,
+      updateRouteTableDetails: {
         routeRules: [
+          ...routeRules,
           {
             destination: "0.0.0.0/0",
             destinationType: core.models.RouteRule.DestinationType.CidrBlock,
@@ -200994,44 +200983,12 @@ async function ensureDefaultNetwork(c, opts = {}) {
         ]
       }
     });
-    routeTable = resp.routeTable ?? null;
-    if (!routeTable?.id) throw new Error("\u521B\u5EFA\u8DEF\u7531\u8868\u5931\u8D25");
-    created.push("RouteTable(0.0.0.0/0 \u2192 IGW)");
+    created.push("Route(0.0.0.0/0 \u2192 IGW)");
   }
   const slList = await listAll((page) => c.vnet.listSecurityLists({ compartmentId: c.compartmentId, vcnId, page }));
-  let securityList = slList[0];
-  if (securityList?.id) {
-    reused.push(`SecurityList(${securityList.displayName})`);
-  } else {
-    const tcpRule = /* @__PURE__ */ __name((port) => ({
-      protocol: "6",
-      source: "0.0.0.0/0",
-      sourceType: core.models.IngressSecurityRule.SourceType.CidrBlock,
-      isStateless: false,
-      description: `tcp ${port}`,
-      tcpOptions: { destinationPortRange: { min: port, max: port } }
-    }), "tcpRule");
-    const resp = await c.vnet.createSecurityList({
-      createSecurityListDetails: {
-        compartmentId: c.compartmentId,
-        vcnId,
-        freeformTags: tags,
-        ingressSecurityRules: [tcpRule(22), tcpRule(80), tcpRule(443)],
-        egressSecurityRules: [
-          {
-            protocol: "all",
-            destination: "0.0.0.0/0",
-            destinationType: core.models.EgressSecurityRule.DestinationType.CidrBlock,
-            isStateless: false,
-            description: "allow all egress"
-          }
-        ]
-      }
-    });
-    securityList = resp.securityList ?? null;
-    if (!securityList?.id) throw new Error("\u521B\u5EFA\u5B89\u5168\u5217\u8868\u5931\u8D25");
-    created.push("SecurityList(22/80/443)");
-  }
+  const securityList = slList.find((s) => s.id === vcn.defaultSecurityListId) ?? slList[0];
+  if (!securityList?.id) throw new Error("\u672A\u627E\u5230 VCN \u7684\u9ED8\u8BA4\u5B89\u5168\u5217\u8868");
+  reused.push(`SecurityList(${securityList.displayName})`);
   const activeSubnets = (await listAll((page) => c.vnet.listSubnets({ compartmentId: c.compartmentId, vcnId, page }))).filter((s) => s.lifecycleState === "AVAILABLE");
   let subnet = activeSubnets[0];
   if (subnet?.id) {

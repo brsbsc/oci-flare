@@ -2510,4 +2510,77 @@ test("audit D: listInstances & getMonthlyTraffic avoid N+1 subrequests, MQL/SCIM
   );
 });
 
+// ============================================================================
+// 2026-12 全仓审计修复的回归测试
+// ============================================================================
+async function bootPanel(extraEnv = {}) {
+  const db = createMemoryD1();
+  const env = createTestEnv(db, extraEnv);
+  const exec = createExecCtx();
+  const token = await loginAndGetToken(env, exec.ctx);
+  const cfg = await seedOciConfig(env, exec.ctx, token);
+  return { db, env, exec, ctx: exec.ctx, token, auth: { authorization: `Bearer ${token}` }, cfg };
+}
+
+// 把 SDK 发出的请求拆开；path 已去掉 OCI 的版本前缀（如 /20160918）
+async function readRequest(input, init) {
+  const u = new URL(typeof input === "string" ? input : input.url);
+  const method = (init?.method ?? input?.method ?? "GET").toUpperCase();
+  const raw = init?.body ? String(init.body) : typeof input === "object" && input.clone ? await input.clone().text().catch(() => "") : "";
+  let body = null;
+  try {
+    body = raw ? JSON.parse(raw) : null;
+  } catch {}
+  return { u, method, path: u.pathname.replace(/^\/20\d{6}/, ""), body, oci: u.hostname.endsWith(".oraclecloud.com") };
+}
+
+test("audit fix 1: a freshly created default network gets a 0.0.0.0/0 route to its Internet Gateway", async () => {
+  const p = await bootPanel();
+  const writes = [];
+  let igwLists = 0;
+  const res = await withMockFetch(
+    async (input, init) => {
+      const { method, path, body } = await readRequest(input, init);
+      if (method !== "GET") writes.push({ method, path, body });
+      if (path === "/vcns" && method === "GET") return jsonResponse([]);
+      if (path === "/vcns" && method === "POST") {
+        return jsonResponse({
+          id: "ocid1.vcn.oc1..new",
+          cidrBlock: "10.0.0.0/16",
+          lifecycleState: "AVAILABLE",
+          defaultRouteTableId: "ocid1.routetable.oc1..default",
+          defaultSecurityListId: "ocid1.securitylist.oc1..default",
+        });
+      }
+      if (path === "/internetGateways" && method === "GET") {
+        igwLists++;
+        return jsonResponse([]);
+      }
+      if (path === "/internetGateways" && method === "POST") return jsonResponse({ id: "ocid1.internetgateway.oc1..igw" });
+      // OCI 文档：ListRouteTables / ListSecurityLists 会返回随 VCN 自动生成的默认表，默认路由表没有规则
+      if (path === "/routeTables" && method === "GET") {
+        return jsonResponse([{ id: "ocid1.routetable.oc1..default", displayName: "Default Route Table", routeRules: [] }]);
+      }
+      if (path === "/securityLists" && method === "GET") {
+        return jsonResponse([{ id: "ocid1.securitylist.oc1..default", displayName: "Default Security List" }]);
+      }
+      if (path === "/subnets" && method === "GET") return jsonResponse([]);
+      if (path === "/subnets" && method === "POST") return jsonResponse({ id: "ocid1.subnet.oc1..new" });
+      return jsonResponse({});
+    },
+    () => apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/network`, { method: "POST", headers: p.auth, body: {} })
+  );
+
+  assert.equal(res.status, 200);
+  const routeWrite = writes.find((w) => w.method === "PUT" && w.path === "/routeTables/ocid1.routetable.oc1..default");
+  assert.ok(routeWrite, "the reused default route table must be updated with an internet route");
+  assert.deepEqual(
+    routeWrite.body.routeRules.map((r) => [r.destination, r.networkEntityId]),
+    [["0.0.0.0/0", "ocid1.internetgateway.oc1..igw"]]
+  );
+  const subnetWrite = writes.find((w) => w.method === "POST" && w.path === "/subnets");
+  assert.equal(subnetWrite.body.routeTableId, "ocid1.routetable.oc1..default");
+  assert.equal(igwLists, 1, "must not poll for an Internet Gateway that nobody is creating");
+});
+
 
