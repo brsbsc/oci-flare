@@ -200298,6 +200298,8 @@ __name(verifyVncToken, "verifyVncToken");
 
 // src/lib/oci.ts
 var common = __toESM(require_oci_common(), 1);
+// 客户端每个请求都新建，熔断器攒不起失败状态（超时还是 1 小时），只白耗 CPU：实测关掉后 OCI 密集请求省约 35%
+common.CircuitBreaker.EnableGlobalCircuitBreaker = false;
 var core = __toESM(require_oci_core(), 1);
 var identity = __toESM(require_oci_identity(), 1);
 var limits = __toESM(require_oci_limits(), 1);

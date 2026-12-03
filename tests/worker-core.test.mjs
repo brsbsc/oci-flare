@@ -2738,4 +2738,26 @@ test("audit fix 5: creating or resuming a task only queues it; the cron tick doe
   );
 });
 
+test("audit fix 6: OCI clients are built without a per-request circuit breaker", async () => {
+  const p = await bootPanel();
+  const realSetInterval = globalThis.setInterval;
+  let breakerTimers = 0;
+  // 熔断器（opossum）每建一个就起一个滚动窗口定时器；客户端每个请求都重建，熔断状态攒不起来，只白耗 CPU
+  globalThis.setInterval = (...args) => {
+    breakerTimers++;
+    return realSetInterval(...args);
+  };
+  try {
+    const res = await withMockFetch(
+      async () => jsonResponse([{ name: "AD-1" }]),
+      () => apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/availability-domains`, { headers: p.auth })
+    );
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data.items, ["AD-1"]);
+  } finally {
+    globalThis.setInterval = realSetInterval;
+  }
+  assert.equal(breakerTimers, 0);
+});
+
 
