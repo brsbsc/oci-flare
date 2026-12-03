@@ -2804,6 +2804,62 @@ test("audit fix 7: a task run sends its log lines to LogHub in one batch, not on
   assert.ok(entries.every((e) => e.taskId && e.cfgId === p.cfg.id));
 });
 
+test("audit fix 8: one cron tick runs IP tasks first and stays inside the 50 external-request limit", async () => {
+  const p = await bootPanel();
+  const calls = [];
+  let publicIp = { id: "pub0", ipAddress: "9.9.9.0" };
+  let created = 0;
+  await withMockFetch(
+    async (input, init) => {
+      const { method, path, oci } = await readRequest(input, init);
+      if (oci) calls.push(`${method} ${path}`);
+      const read = launchReadsMock(path, method);
+      if (read) return read;
+      if (path === "/instances" && method === "POST") {
+        return jsonResponse({ code: "InternalError", message: "Out of host capacity." }, 500);
+      }
+      if (path === "/vnicAttachments") return jsonResponse([{ vnicId: "vnic1", instanceId: "i", lifecycleState: "ATTACHED" }]);
+      if (path === "/vnics/vnic1") return jsonResponse({ id: "vnic1", isPrimary: true, privateIp: "10.0.0.2" });
+      if (path === "/privateIps") return jsonResponse([{ id: "pip1", isPrimary: true }]);
+      if (path === "/publicIps/actions/getByPrivateIpId") {
+        return publicIp ? jsonResponse(publicIp) : jsonResponse({ code: "NotAuthorizedOrNotFound", message: "none" }, 404);
+      }
+      if (path.startsWith("/publicIps/") && method === "DELETE") {
+        publicIp = null;
+        return new Response(null, { status: 204 });
+      }
+      if (path === "/publicIps" && method === "POST") {
+        publicIp = { id: `pub${++created}`, ipAddress: `9.9.9.${created}` };
+        return jsonResponse(publicIp);
+      }
+      return jsonResponse({});
+    },
+    async () => {
+      const launchIds = [];
+      for (let i = 0; i < 4; i++) launchIds.push(await createLaunchTask(p));
+      // 带网段筛选且 8 次都没命中：一轮约 29 次 OCI 请求
+      const ip = await apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/ip-tasks`, {
+        method: "POST",
+        headers: p.auth,
+        body: { instanceId: "ocid1.instance.oc1..i", instanceName: "vm", cidrList: ["1.2.3.0/24"] },
+      });
+      await runCronTick(p);
+
+      assert.ok(calls.length <= 50, `one tick made ${calls.length} external requests; Workers Free allows 50`);
+      const firstLaunchCall = calls.findIndex((c) => c === "GET /images");
+      const lastIpCall = calls.findLastIndex((c) => c.includes("/publicIps"));
+      assert.ok(lastIpCall < firstLaunchCall, "an IP change cut off half-way leaves the instance offline, so it goes first");
+      assert.equal(p.db.tasks.get(ip.data.id).attempt_count, 1);
+      const ran = launchIds.filter((id) => p.db.tasks.get(id).attempt_count === 1);
+      assert.ok(ran.length >= 1 && ran.length < 4, `launch tasks beyond the budget wait for the next tick (ran ${ran.length})`);
+      for (const id of launchIds.filter((x) => !ran.includes(x))) {
+        assert.ok(p.db.tasks.get(id).next_run_at <= Date.now(), "a skipped task stays due");
+        assert.equal(p.db.tasks.get(id).last_error, null);
+      }
+    }
+  );
+});
+
 test("audit fix 12: a failing task run leaves an error line in the Workers log", async () => {
   const p = await bootPanel();
   const logged = [];

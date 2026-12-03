@@ -202760,6 +202760,7 @@ function installOciFetchTracer() {
     const wrapped = async (input, init) => {
       const ctx = als.getStore();
       if (!ctx) return baseFetch(input, init);
+      if (ctx.budget) ctx.budget.used++;
       let url;
       try {
         url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -202833,6 +202834,12 @@ __name(installOciFetchTracer, "installOciFetchTracer");
 
 // src/lib/runner.ts
 var MAX_TASKS_PER_RUN = 5;
+// shortcut: 按 Workers Free 每次触发 50 个外部请求计（留 5 个余量），用付费套餐（上限 1 万）时把它调大
+var SUBREQUEST_BUDGET = 45;
+// 开跑一个任务前要预留的请求数：抢机约 7 次加通知；换 IP 约 10 次，带网段筛选时最多重试 8 轮约 29~40 次
+var LAUNCH_RESERVE = 12;
+var IP_RESERVE = 14;
+var IP_CIDR_RESERVE = 40;
 var MAX_LAUNCH_PER_TASK = 3;
 // 与 Cron 单次最长运行时间（15 分钟）一致：锁不会在本轮还在跑时过期，避免下一轮重入导致多开
 var LOCK_MS = 15 * 60 * 1e3;
@@ -202888,6 +202895,7 @@ async function runTaskOnce(env, taskId, opts = {}) {
   ).bind(lockUntil, taskId, now).run();
   if (!lock.meta?.changes) return { ok: false, message: "\u4EFB\u52A1\u6B63\u5728\u6267\u884C\u4E2D", launched: 0 };
   const trace = taskTrace(env, task);
+  trace.budget = opts.budget;
   return runTraced(trace, async () => {
     let launched = 0;
     let deleted = false;
@@ -203096,10 +203104,11 @@ async function runDueTasks(env) {
   return (results ?? []).map((r) => r.id);
 }
 __name(runDueTasks, "runDueTasks");
-async function executeDueTasks(env) {
+async function executeDueTasks(env, budget = { used: 0 }) {
   const ids = await runDueTasks(env);
   for (const id of ids) {
-    await runTaskOnce(env, id);
+    if (budget.used + LAUNCH_RESERVE > SUBREQUEST_BUDGET) break;
+    await runTaskOnce(env, id, { budget });
   }
 }
 __name(executeDueTasks, "executeDueTasks");
@@ -203115,68 +203124,69 @@ async function runIpTaskOnce(env, taskId, opts = {}) {
   if (!lock.meta?.changes) return { ok: false, message: "\u4EFB\u52A1\u6B63\u5728\u6267\u884C\u4E2D" };
   const intervalMs = (task.interval_sec || 60) * 1e3;
   const trace = taskTrace(env, task);
-  try {
-    const cfg = await getCfg(env, task.cfg_id);
-    if (!cfg) throw new Error("OCI \u914D\u7F6E\u4E0D\u5B58\u5728");
-    const cidrs = parseCidrList(task.cidr_list);
-    const instanceId = task.instance_id ?? "";
-    if (!instanceId) throw new Error("\u4EFB\u52A1\u7F3A\u5C11\u5B9E\u4F8B ID");
-    const clients = await clientsFor(env, cfg, task.region || cfg.region, task.compartment_id || void 0);
-    const isV6 = (task.ip_version ?? "ipv4") === "ipv6";
-    const result = isV6 ? await runTraced(trace, async () => {
-      const r = await changeIpv6(clients, instanceId);
-      return { ip: r.ip, attempts: 1 };
-    }) : await runTraced(trace, () => changePublicIp(clients, instanceId, cidrs));
-    const successMsg = `\u6362 ${isV6 ? "IPv6" : "IPv4"} \u6210\u529F\uFF1A${result.ip}${isV6 ? "" : `\uFF08\u7B2C ${result.attempts} \u6B21\u5C1D\u8BD5\uFF09`}`;
-    await env.DB.prepare(
-      "UPDATE task SET attempt_count = attempt_count + 1, last_ip = ?, last_message = ?, last_error = NULL, next_run_at = ?, updated_at = ? WHERE id = ?"
-    ).bind(result.ip, successMsg, Date.now() + intervalMs, nowIso(), task.id).run();
-    trace.publish({ level: "success", source: "task", message: successMsg });
+  trace.budget = opts.budget;
+  return runTraced(trace, async () => {
     try {
-      const displayName = task.instance_name || await getInstanceDisplayName(clients, instanceId);
-      await notifyIpChanged(env, {
-        region: task.region || cfg.region,
-        cfgName: cfg.name,
-        instance: displayName || instanceId,
-        instanceId,
-        ip: result.ip,
-        version: isV6 ? "ipv6" : "ipv4"
-      });
-    } catch {
-    }
-    const dnsRecord = (task.dns_record ?? "").trim();
-    if (dnsRecord) {
+      const cfg = await getCfg(env, task.cfg_id);
+      if (!cfg) throw new Error("OCI \u914D\u7F6E\u4E0D\u5B58\u5728");
+      const cidrs = parseCidrList(task.cidr_list);
+      const instanceId = task.instance_id ?? "";
+      if (!instanceId) throw new Error("\u4EFB\u52A1\u7F3A\u5C11\u5B9E\u4F8B ID");
+      const clients = await clientsFor(env, cfg, task.region || cfg.region, task.compartment_id || void 0);
+      const isV6 = (task.ip_version ?? "ipv4") === "ipv6";
+      const result = isV6 ? { ip: (await changeIpv6(clients, instanceId)).ip, attempts: 1 } : await changePublicIp(clients, instanceId, cidrs);
+      const successMsg = `\u6362 ${isV6 ? "IPv6" : "IPv4"} \u6210\u529F\uFF1A${result.ip}${isV6 ? "" : `\uFF08\u7B2C ${result.attempts} \u6B21\u5C1D\u8BD5\uFF09`}`;
+      await env.DB.prepare(
+        "UPDATE task SET attempt_count = attempt_count + 1, last_ip = ?, last_message = ?, last_error = NULL, next_run_at = ?, updated_at = ? WHERE id = ?"
+      ).bind(result.ip, successMsg, Date.now() + intervalMs, nowIso(), task.id).run();
+      trace.publish({ level: "success", source: "task", message: successMsg });
       try {
-        const token = await sysGet(env, "dns.cf_token");
-        if (!token) throw new Error("\u672A\u914D\u7F6E Cloudflare API Token");
-        const zoneId = await resolveZoneId(token, dnsRecord, task.dns_zone_id ?? void 0);
-        await syncCloudflareDns(token, zoneId, dnsRecord, result.ip, task.dns_proxied === 1);
-        trace.publish({ level: "success", source: "task", message: `DNS \u5DF2\u540C\u6B65\uFF1A${dnsRecord} \u2192 ${result.ip}` });
-      } catch (e) {
-        trace.publish({ level: "error", source: "task", message: `DNS \u540C\u6B65\u5931\u8D25\uFF1A${e?.message ?? String(e)}` });
+        const displayName = task.instance_name || await getInstanceDisplayName(clients, instanceId);
+        await notifyIpChanged(env, {
+          region: task.region || cfg.region,
+          cfgName: cfg.name,
+          instance: displayName || instanceId,
+          instanceId,
+          ip: result.ip,
+          version: isV6 ? "ipv6" : "ipv4"
+        });
+      } catch {
       }
+      const dnsRecord = (task.dns_record ?? "").trim();
+      if (dnsRecord) {
+        try {
+          const token = await sysGet(env, "dns.cf_token");
+          if (!token) throw new Error("\u672A\u914D\u7F6E Cloudflare API Token");
+          const zoneId = await resolveZoneId(token, dnsRecord, task.dns_zone_id ?? void 0);
+          await syncCloudflareDns(token, zoneId, dnsRecord, result.ip, task.dns_proxied === 1);
+          trace.publish({ level: "success", source: "task", message: `DNS \u5DF2\u540C\u6B65\uFF1A${dnsRecord} \u2192 ${result.ip}` });
+        } catch (e) {
+          trace.publish({ level: "error", source: "task", message: `DNS \u540C\u6B65\u5931\u8D25\uFF1A${e?.message ?? String(e)}` });
+        }
+      }
+      return { ok: true, message: result.ip, ip: result.ip };
+    } catch (e) {
+      const message = e?.message ?? String(e);
+      await env.DB.prepare(
+        "UPDATE task SET attempt_count = attempt_count + 1, last_error = ?, last_message = ?, next_run_at = ?, updated_at = ? WHERE id = ?"
+      ).bind(message, message, Date.now() + intervalMs, nowIso(), task.id).run();
+      trace.publish({ level: "error", source: "task", message: `\u6362 IP \u5931\u8D25\uFF1A${message}` });
+      return { ok: false, message };
+    } finally {
+      await env.DB.prepare("UPDATE task SET locked_until = NULL WHERE id = ? AND locked_until = ?").bind(taskId, lockUntil).run();
     }
-    return { ok: true, message: result.ip, ip: result.ip };
-  } catch (e) {
-    const message = e?.message ?? String(e);
-    await env.DB.prepare(
-      "UPDATE task SET attempt_count = attempt_count + 1, last_error = ?, last_message = ?, next_run_at = ?, updated_at = ? WHERE id = ?"
-    ).bind(message, message, Date.now() + intervalMs, nowIso(), task.id).run();
-    trace.publish({ level: "error", source: "task", message: `\u6362 IP \u5931\u8D25\uFF1A${message}` });
-    return { ok: false, message };
-  } finally {
-    await trace.flush();
-    await env.DB.prepare("UPDATE task SET locked_until = NULL WHERE id = ? AND locked_until = ?").bind(taskId, lockUntil).run();
-  }
+  });
 }
 __name(runIpTaskOnce, "runIpTaskOnce");
-async function runDueIpTasks(env) {
+async function runDueIpTasks(env, budget = { used: 0 }) {
   const now = Date.now();
   const { results } = await env.DB.prepare(
-    "SELECT id FROM task WHERE type = 'ip' AND status = 'running' AND next_run_at <= ? AND (locked_until IS NULL OR locked_until < ?) ORDER BY next_run_at ASC LIMIT 5"
+    "SELECT id, cidr_list FROM task WHERE type = 'ip' AND status = 'running' AND next_run_at <= ? AND (locked_until IS NULL OR locked_until < ?) ORDER BY next_run_at ASC LIMIT 5"
   ).bind(now, now).all();
   for (const r of results ?? []) {
-    await runIpTaskOnce(env, r.id);
+    // 预算不够就留到下一轮：换 IP 跑到一半撞上限，会停在「旧 IP 已删、新 IP 没建」
+    if (budget.used + (r.cidr_list ? IP_CIDR_RESERVE : IP_RESERVE) > SUBREQUEST_BUDGET) continue;
+    await runIpTaskOnce(env, r.id, { budget });
   }
 }
 __name(runDueIpTasks, "runDueIpTasks");
@@ -205768,7 +205778,9 @@ var index_default = {
     if (!env?.KEY_SECRET) return;
     const work = (async () => {
       await ensureSchema(env);
-      const jobs = [executeDueTasks(env), runDueIpTasks(env)];
+      // 两类任务共用一次触发的外部请求额度：先换 IP（半路失败会断网），剩下的额度再给抢机（失败只是下轮重试）
+      const budget = { used: 0 };
+      const jobs = [runDueIpTasks(env, budget).catch(() => {}).then(() => executeDueTasks(env, budget))];
       // 生产 Cron 每小时整点执行一次临时数据清理，避免每分钟全表扫描
       if (!_event?.scheduledTime || Math.floor(_event.scheduledTime / 6e4) % 60 === 0) {
         jobs.push(cleanupTempData(env));
