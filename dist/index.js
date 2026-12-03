@@ -203680,58 +203680,36 @@ __name(clientIp, "clientIp");
 var LOGIN_WINDOW_MS = 6e4;
 var LOGIN_MAX_FAILS = 5;
 var LOGIN_MAX_TG_ALERTS = 3;
-var LOGIN_RATE_MAP_LIMIT = 500;
-var defaultLoginAttempts = /* @__PURE__ */ new Map();
-var loginAttemptsByDb = /* @__PURE__ */ new WeakMap();
-function getLoginAttemptsMap(env) {
-  if (env?.DB && typeof env.DB === "object") {
-    let map = loginAttemptsByDb.get(env.DB);
-    if (!map) {
-      map = /* @__PURE__ */ new Map();
-      loginAttemptsByDb.set(env.DB, map);
-    }
-    return map;
-  }
-  return defaultLoginAttempts;
+var LOGIN_MAX_TOTP_FAILS = 10;
+var LOGIN_TOTP_KEY = "login.fail:totp";
+// 按 IP 限流的桶；IPv6 按 /64 算，否则同一个网段里换个地址就能重新计数
+function loginRateKey(ip) {
+  return `login.fail:ip:${ip.includes(":") && firstSubnetIpv6Cidr(ip) || ip || "local"}`;
 }
-__name(getLoginAttemptsMap, "getLoginAttemptsMap");
-function pruneLoginAttemptsMap(map, now) {
-  for (const [k, v] of map) {
-    v.fails = v.fails.filter((t) => now - t < LOGIN_WINDOW_MS);
-    v.alerts = v.alerts.filter((t) => now - t < LOGIN_WINDOW_MS);
-    if (!v.fails.length && !v.alerts.length) map.delete(k);
-  }
-  while (map.size > LOGIN_RATE_MAP_LIMIT) {
-    const oldestKey = map.keys().next().value;
-    if (oldestKey === void 0) break;
-    map.delete(oldestKey);
-  }
+__name(loginRateKey, "loginRateKey");
+// 失败次数记在 D1 里，所有 Worker 实例共用；updated_at 存的是这一分钟窗口的起点
+async function loginFailCount(env, key) {
+  const row = await env.DB.prepare("SELECT value FROM sys_cfg WHERE key = ? AND updated_at >= ?").bind(key, new Date(Date.now() - LOGIN_WINDOW_MS).toISOString()).first();
+  return Number(row?.value) || 0;
 }
-__name(pruneLoginAttemptsMap, "pruneLoginAttemptsMap");
-function getActiveLoginBucket(map, key, now) {
-  const bucket = map.get(key);
-  if (!bucket) return null;
-  bucket.fails = bucket.fails.filter((t) => now - t < LOGIN_WINDOW_MS);
-  bucket.alerts = bucket.alerts.filter((t) => now - t < LOGIN_WINDOW_MS);
-  if (!bucket.fails.length && !bucket.alerts.length) {
-    map.delete(key);
-    return null;
-  }
-  return bucket;
-}
-__name(getActiveLoginBucket, "getActiveLoginBucket");
-async function recordLoginFailure(env, map, rateKey, ip, reason, account = "admin") {
+__name(loginFailCount, "loginFailCount");
+async function bumpLoginCounter(env, key) {
   const now = Date.now();
-  if (map.size >= LOGIN_RATE_MAP_LIMIT) pruneLoginAttemptsMap(map, now);
-  let bucket = getActiveLoginBucket(map, rateKey, now);
-  if (!bucket) {
-    bucket = { fails: [], alerts: [] };
-    map.set(rateKey, bucket);
-    if (map.size > LOGIN_RATE_MAP_LIMIT) pruneLoginAttemptsMap(map, now);
-  }
-  bucket.fails.push(now);
-  if (bucket.alerts.length < LOGIN_MAX_TG_ALERTS) {
-    bucket.alerts.push(now);
+  const stale = new Date(now - LOGIN_WINDOW_MS).toISOString();
+  const row = await env.DB.prepare(
+    `INSERT INTO sys_cfg (key, value, updated_at) VALUES (?, '1', ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value = CASE WHEN sys_cfg.updated_at < ? THEN '1' ELSE CAST(sys_cfg.value AS INTEGER) + 1 END,
+       updated_at = CASE WHEN sys_cfg.updated_at < ? THEN excluded.updated_at ELSE sys_cfg.updated_at END
+     RETURNING value`
+  ).bind(key, new Date(now).toISOString(), stale, stale).first();
+  return Number(row?.value) || 1;
+}
+__name(bumpLoginCounter, "bumpLoginCounter");
+async function recordLoginFailure(env, rateKey, ip, reason, account = "admin") {
+  await bumpLoginCounter(env, rateKey);
+  // 告警按全局封顶：按 IP 封顶的话，换着 IP 试就能无限刷 Telegram
+  if (await bumpLoginCounter(env, "login.fail:alert") <= LOGIN_MAX_TG_ALERTS) {
     await notifyLogin(env, { ip, account, ok: false, reason });
   }
 }
@@ -203739,33 +203717,35 @@ __name(recordLoginFailure, "recordLoginFailure");
 app.post("/api/login", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const ip = clientIp(c);
-  const rateKey = ip || "local";
-  const attemptsMap = getLoginAttemptsMap(c.env);
-  const now = Date.now();
-  const activeBucket = getActiveLoginBucket(attemptsMap, rateKey, now);
-  if (activeBucket && activeBucket.fails.length >= LOGIN_MAX_FAILS) {
+  const rateKey = loginRateKey(ip);
+  if (await loginFailCount(c.env, rateKey) >= LOGIN_MAX_FAILS) {
     return Response.json({ error: "\u767B\u5F55\u5C1D\u8BD5\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7 1 \u5206\u949F\u540E\u518D\u8BD5" }, { status: 429 });
   }
   const expected = await expectedPasswordHash(c.env);
   const provided = typeof body.password === "string" ? await passwordHash(body.password) : "";
   if (!body.password || !constantTimeEqual(provided, expected)) {
-    await recordLoginFailure(c.env, attemptsMap, rateKey, ip, "\u5BC6\u7801\u9519\u8BEF");
+    await recordLoginFailure(c.env, rateKey, ip, "\u5BC6\u7801\u9519\u8BEF");
     return Response.json({ error: "\u5BC6\u7801\u9519\u8BEF" }, { status: 401 });
   }
   const mfaEnabled = await sysGet(c.env, "mfa.enabled") === "1";
   if (mfaEnabled) {
     const secret = await sysGet(c.env, "mfa.secret");
     if (!secret) {
-      await recordLoginFailure(c.env, attemptsMap, rateKey, ip, "MFA\u5DF2\u5F00\u542F\u4F46\u5BC6\u94A5\u7F3A\u5931");
+      await recordLoginFailure(c.env, rateKey, ip, "MFA\u5DF2\u5F00\u542F\u4F46\u5BC6\u94A5\u7F3A\u5931");
       return Response.json({ error: "\u4E8C\u6B21\u9A8C\u8BC1\u914D\u7F6E\u5F02\u5E38\uFF08\u5BC6\u94A5\u4E22\u5931\uFF09\uFF0C\u8BF7\u8054\u7CFB\u7BA1\u7406\u5458", needCode: false }, { status: 503 });
     }
     if (!body.code) {
-      await recordLoginFailure(c.env, attemptsMap, rateKey, ip, "MFA\u9A8C\u8BC1\u7801\u4E3A\u7A7A");
+      await recordLoginFailure(c.env, rateKey, ip, "MFA\u9A8C\u8BC1\u7801\u4E3A\u7A7A");
       return Response.json({ error: "\u8BF7\u8F93\u5165\u52A8\u6001\u9A8C\u8BC1\u7801", needCode: true }, { status: 401 });
+    }
+    // 6 位验证码只有 100 万种：换 IP 也不能多试，全局每分钟最多错 10 次。要先知道密码才走得到这里，外人没法借此把你锁在外面
+    if (await loginFailCount(c.env, LOGIN_TOTP_KEY) >= LOGIN_MAX_TOTP_FAILS) {
+      return Response.json({ error: "验证码错误次数过多，请 1 分钟后再试", needCode: true }, { status: 429 });
     }
     const stepCounter = await verifyTotpWithStep(secret, body.code);
     if (stepCounter === null) {
-      await recordLoginFailure(c.env, attemptsMap, rateKey, ip, "MFA\u9A8C\u8BC1\u7801\u9519\u8BEF");
+      await bumpLoginCounter(c.env, LOGIN_TOTP_KEY);
+      await recordLoginFailure(c.env, rateKey, ip, "MFA\u9A8C\u8BC1\u7801\u9519\u8BEF");
       return Response.json({ error: "\u52A8\u6001\u9A8C\u8BC1\u7801\u9519\u8BEF", needCode: true }, { status: 401 });
     }
     // 原子更新最后使用的步数，杜绝并发提交同一 6 位验证码的重放竞态（COALESCE 防 NULL 脏值锁死）
@@ -203775,14 +203755,14 @@ app.post("/api/login", async (c) => {
        WHERE COALESCE(CAST(sys_cfg.value AS INTEGER), 0) < CAST(excluded.value AS INTEGER)`
     ).bind(String(stepCounter), nowIso()).run();
     if (!claim.meta?.changes) {
-      await recordLoginFailure(c.env, attemptsMap, rateKey, ip, "MFA\u9A8C\u8BC1\u7801\u91CD\u653E");
+      await recordLoginFailure(c.env, rateKey, ip, "MFA\u9A8C\u8BC1\u7801\u91CD\u653E");
       return Response.json(
         { error: "\u8BE5\u52A8\u6001\u9A8C\u8BC1\u7801\u5DF2\u4F7F\u7528\uFF0C\u8BF7\u7B49\u5F85\u4E0B\u4E00\u4E2A\u9A8C\u8BC1\u7801", needCode: true },
         { status: 401 }
       );
     }
   }
-  attemptsMap.delete(rateKey);
+  await c.env.DB.prepare("DELETE FROM sys_cfg WHERE key = ?").bind(rateKey).run();
   await rotateSessionVersion(c.env);
   await notifyLogin(c.env, { ip, account: "admin", ok: true });
   return c.json({ token: await issueToken(await authSecret(c.env), await authVersion(c.env)) });
@@ -203796,10 +203776,8 @@ app.get("/api/google/client-id", async (c) => {
 app.post("/api/google/login", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const ip = clientIp(c);
-  const rateKey = ip || "local";
-  const attemptsMap = getLoginAttemptsMap(c.env);
-  const activeBucket = getActiveLoginBucket(attemptsMap, rateKey, Date.now());
-  if (activeBucket && activeBucket.fails.length >= LOGIN_MAX_FAILS) {
+  const rateKey = loginRateKey(ip);
+  if (await loginFailCount(c.env, rateKey) >= LOGIN_MAX_FAILS) {
     return Response.json({ error: "\u767B\u5F55\u5C1D\u8BD5\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7 1 \u5206\u949F\u540E\u518D\u8BD5" }, { status: 429 });
   }
   const credential = (body.credential ?? "").trim();
@@ -203815,11 +203793,11 @@ app.post("/api/google/login", async (c) => {
     const allowed = await sysGet(c.env, "google.allowed_emails") ?? "";
     const list = allowed.split(/[,，]/).map((e) => e.trim().toLowerCase()).filter(Boolean);
     if (!list.length) {
-      await recordLoginFailure(c.env, attemptsMap, rateKey, ip, "\u672A\u914D\u7F6E Google \u8D26\u53F7\u767D\u540D\u5355", payload.email);
+      await recordLoginFailure(c.env, rateKey, ip, "\u672A\u914D\u7F6E Google \u8D26\u53F7\u767D\u540D\u5355", payload.email);
       return badRequest("\u7CFB\u7EDF\u672A\u914D\u7F6E\u5141\u8BB8\u767B\u5F55\u7684 Google \u8D26\u53F7\u767D\u540D\u5355");
     }
     if (!list.includes(payload.email.toLowerCase())) {
-      await recordLoginFailure(c.env, attemptsMap, rateKey, ip, "Google \u8D26\u53F7\u4E0D\u5728\u767D\u540D\u5355", payload.email);
+      await recordLoginFailure(c.env, rateKey, ip, "Google \u8D26\u53F7\u4E0D\u5728\u767D\u540D\u5355", payload.email);
       return badRequest(`Google \u8D26\u53F7 ${payload.email} \u4E0D\u5728\u5141\u8BB8\u767B\u5F55\u7684\u767D\u540D\u5355\u4E2D`);
     }
     const digest = await crypto.subtle.digest("SHA-256", enc.encode(credential));
@@ -203832,15 +203810,15 @@ app.post("/api/google/login", async (c) => {
       "INSERT OR IGNORE INTO sys_cfg (key, value, updated_at) VALUES (?, ?, ?)"
     ).bind(usedKey, String(payload.exp), nowIso()).run();
     if (!claimed.meta?.changes) {
-      await recordLoginFailure(c.env, attemptsMap, rateKey, ip, "Google \u51ED\u8BC1\u5DF2\u88AB\u4F7F\u7528", payload.email);
+      await recordLoginFailure(c.env, rateKey, ip, "Google \u51ED\u8BC1\u5DF2\u88AB\u4F7F\u7528", payload.email);
       return Response.json({ error: "\u8BE5 Google \u51ED\u8BC1\u5DF2\u88AB\u4F7F\u7528\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55" }, { status: 401 });
     }
-    attemptsMap.delete(rateKey);
+    await c.env.DB.prepare("DELETE FROM sys_cfg WHERE key = ?").bind(rateKey).run();
     await rotateSessionVersion(c.env);
     await notifyLogin(c.env, { ip, account: payload.email, ok: true });
     return c.json({ token: await issueToken(await authSecret(c.env), await authVersion(c.env)) });
   } catch (e) {
-    await recordLoginFailure(c.env, attemptsMap, rateKey, ip, e?.message || "Google \u51ED\u8BC1\u6821\u9A8C\u5931\u8D25", "google");
+    await recordLoginFailure(c.env, rateKey, ip, e?.message || "Google \u51ED\u8BC1\u6821\u9A8C\u5931\u8D25", "google");
     return Response.json({ error: errorMessage(e) }, { status: 401 });
   }
 });
@@ -205768,6 +205746,12 @@ async function cleanupTempData(env) {
     await env.DB.prepare(
       "DELETE FROM sys_cfg WHERE key LIKE 'tg.imap:%' AND updated_at < ?"
     ).bind(cutoffIso).run();
+  } catch {
+  }
+  try {
+    await env.DB.prepare(
+      "DELETE FROM sys_cfg WHERE key LIKE 'login.fail:%' AND updated_at < ?"
+    ).bind(new Date(now - 36e5).toISOString()).run();
   } catch {
   }
 }

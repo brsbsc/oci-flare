@@ -2895,4 +2895,69 @@ test("audit fix 12: a failing task run leaves an error line in the Workers log",
   assert.match(JSON.stringify(line), /Invalid launch details/);
 });
 
+test("audit fix 9: login failures are counted in D1, so every Worker instance sees them, and IPv6 counts per /64", async () => {
+  const p = await bootPanel();
+  const wrong = (env, ip) =>
+    apiJson(env, p.ctx, "/api/login", { method: "POST", headers: { "cf-connecting-ip": ip }, body: { password: "wrong" } });
+
+  // 另一个 Worker 实例：内存各算各的，只有 D1 是共享的
+  const otherInstance = { ...p.env, DB: { prepare: (sql) => p.db.prepare(sql), batch: (stmts) => p.db.batch(stmts) } };
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await wrong(i % 2 ? otherInstance : p.env, "203.0.113.7")).status, 401);
+  }
+  assert.equal((await wrong(otherInstance, "203.0.113.7")).status, 429);
+  assert.equal((await wrong(p.env, "203.0.113.7")).status, 429);
+
+  for (let i = 1; i <= 5; i++) {
+    assert.equal((await wrong(p.env, `2001:db8:1:2::${i}`)).status, 401);
+  }
+  assert.equal(
+    (await wrong(p.env, "2001:db8:1:2:aaaa:bbbb:cccc:dddd")).status,
+    429,
+    "another address inside the same /64 must not start a fresh count"
+  );
+  assert.equal((await wrong(p.env, "2001:db8:1:3::1")).status, 401, "a different /64 is a different client");
+});
+
+test("audit fix 9: wrong TOTP codes and Telegram alerts are capped globally, so rotating IPs buys nothing", async (t) => {
+  const p = await bootPanel();
+  const alerts = [];
+  await withMockFetch(
+    async (input, init) => {
+      const { u, body } = await readRequest(input, init);
+      if (u.hostname === "api.telegram.org") alerts.push(body?.text ?? "");
+      return jsonResponse({ ok: true, result: {} });
+    },
+    async () => {
+      const put = (key, value) => apiJson(p.env, p.ctx, "/api/sys", { method: "PUT", headers: p.auth, body: { key, value } });
+      await put("notify.tg_bot_token", "123:TOKEN");
+      await put("notify.tg_chat_id", "10001");
+      const gen = await apiJson(p.env, p.ctx, "/api/sys/totp/generate", { method: "POST", headers: p.auth, body: {} });
+      await put("mfa.secret", gen.data.secret);
+      await apiJson(p.env, p.ctx, "/api/sys/mfa", { method: "POST", headers: p.auth, body: { enabled: true } });
+      const currentCode = async () =>
+        (await apiJson(p.env, p.ctx, "/api/sys/totp", { method: "POST", headers: p.auth })).data.code;
+      const login = (ip, code) =>
+        apiJson(p.env, p.ctx, "/api/login", {
+          method: "POST",
+          headers: { "cf-connecting-ip": ip },
+          body: { password: p.env.AUTH_PASSWORD, code },
+        });
+
+      const wrongCode = String((Number(await currentCode()) + 1) % 1e6).padStart(6, "0");
+      for (let i = 1; i <= 10; i++) {
+        assert.equal((await login(`198.51.100.${i}`, wrongCode)).status, 401);
+      }
+      assert.equal(alerts.length, 3, "ten failing IPs must not mean ten Telegram alerts");
+
+      // 第 11 个 IP 即使猜对了也进不来：6 位验证码只有 100 万种，不能让换 IP 的人无限试
+      assert.equal((await login("198.51.100.200", await currentCode())).status, 429);
+
+      const later = Date.now() + 61_000;
+      t.mock.method(Date, "now", () => later);
+      assert.equal((await login("198.51.100.201", await currentCode())).status, 200, "the cap lifts after a minute");
+    }
+  );
+});
+
 
