@@ -1205,7 +1205,8 @@ test("#2 & #11 region and compartment query params propagate end-to-end from fro
         "getMonthlyTraffic must not call listBootVolumes / listInstances wrapper"
       );
 
-      assert.equal(seenFrontendUrls.length, 17, "all 17 updated jd methods were exercised");
+      // 17 个方法各一次，外加为了拿规则指纹多调的一次 securityList
+      assert.equal(seenFrontendUrls.length, 18, "all 17 updated jd methods were exercised");
       for (const item of seenFrontendUrls) {
         assert.match(item.url, /compartment=ocid1\.compartment\.oc1\.\.subcompartment88/);
       }
