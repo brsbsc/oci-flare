@@ -2632,7 +2632,8 @@ test("audit fix 2: a task run that outlives two minutes is not re-entered by the
       async () => {
         await createLaunchTask(p, { availabilityDomain: "AD-1" });
         const tick1 = createExecCtx();
-        await worker.scheduled({ scheduledTime: 61_000 }, p.env, tick1.ctx);
+        // 不等它返回：这一轮会一直卡在第一次开机调用上，直到下面放行
+        const firstTick = worker.scheduled({ scheduledTime: 61_000 }, p.env, tick1.ctx);
         for (let i = 0; i < 400 && launches < 1; i++) await new Promise((r) => setTimeout(r, 5));
         assert.equal(launches, 1, "the first run must be parked inside its launch call");
 
@@ -2642,7 +2643,7 @@ test("audit fix 2: a task run that outlives two minutes is not re-entered by the
         await tick2.flush();
 
         releaseFirstLaunch();
-        await tick1.flush();
+        await firstTick;
         await p.exec.flush();
       }
     );
@@ -3097,6 +3098,34 @@ test("audit fix 17: the CIDR filter keeps the first new IP inside the list, and 
   assert.equal(res.data.ip, "152.67.3.4");
   assert.equal(res.data.attempts, 2);
   assert.match(res.data.dns.error, /Record already exists/, "an HTTP 200 with success:false is still a failed DNS sync");
+});
+
+// ============================================================================
+// 2026-12 代码审查修复的回归测试
+// ============================================================================
+test("review fix 1 & 8: a manual run is kept alive by waitUntil, and the cron handler itself waits for its tasks", async () => {
+  const p = await bootPanel();
+  await withMockFetch(
+    async (input, init) => {
+      const { method, path } = await readRequest(input, init);
+      return launchReadsMock(path, method) ?? jsonResponse({ code: "InternalError", message: "Out of host capacity." }, 500);
+    },
+    async () => {
+      const taskId = await createLaunchTask(p, { availabilityDomain: "AD-1" });
+
+      // 页面中途关掉时平台会取消请求；交给 waitUntil 的这一轮还能再跑 30 秒，把锁释放掉
+      const handed = [];
+      const ctx = { waitUntil: (promise) => handed.push(promise) };
+      const run = await apiJson(p.env, ctx, `/api/tasks/${taskId}/run`, { method: "POST", headers: p.auth });
+      assert.equal(run.status, 200);
+      assert.equal(handed.length, 1, "the run must be registered with waitUntil");
+      assert.equal(p.db.tasks.get(taskId).locked_until, null);
+
+      p.db.tasks.patch(taskId, { next_run_at: 0 });
+      await worker.scheduled({ scheduledTime: 61_000 }, p.env, { waitUntil() {} });
+      assert.equal(p.db.tasks.get(taskId).attempt_count, 2, "scheduled() must not return before its tasks ran");
+    }
+  );
 });
 
 

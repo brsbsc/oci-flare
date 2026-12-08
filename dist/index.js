@@ -204609,8 +204609,10 @@ app.delete("/api/ip-tasks/:tid", async (c) => {
   return c.json({ ok: true });
 });
 app.post("/api/ip-tasks/:tid/run", async (c) => {
-  const result = await runIpTaskOnce(c.env, c.req.param("tid"), { force: true });
-  return c.json(result);
+  // 同时交给 waitUntil：页面中途关掉时请求会被取消，这样还有 30 秒把这一轮跑完并解锁，否则任务要卡到锁过期
+  const run = runIpTaskOnce(c.env, c.req.param("tid"), { force: true });
+  safeWaitUntil(c, run);
+  return c.json(await run);
 });
 app.post("/api/cfgs/:id/instances/:iid/ipv6", withCfg(async (c, row) => {
   const body = await c.req.json().catch(() => ({}));
@@ -205388,8 +205390,10 @@ app.delete("/api/tasks/:id", async (c) => {
   return c.json({ ok: true });
 });
 app.post("/api/tasks/:id/run", async (c) => {
-  const result = await runTaskOnce(c.env, c.req.param("id"), { force: true });
-  return c.json(result);
+  // 同 /api/ip-tasks/:tid/run：交给 waitUntil，页面关掉后这一轮仍能跑完并解锁
+  const run = runTaskOnce(c.env, c.req.param("id"), { force: true });
+  safeWaitUntil(c, run);
+  return c.json(await run);
 });
 registerTgBot(app, {
   sysGet,
@@ -205470,11 +205474,8 @@ var index_default = {
       }
       await Promise.allSettled(jobs);
     })();
-    if (ctx && typeof ctx.waitUntil === "function") {
-      ctx.waitUntil(work);
-    } else {
-      await work;
-    }
+    // 直接等这一轮跑完：定时触发的 15 分钟是给处理函数本身的，不依赖 waitUntil 的时限
+    await work;
   }
 };
 export {
