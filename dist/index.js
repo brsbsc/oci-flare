@@ -1,5 +1,5 @@
 import { registerTgBot } from "./tg-bot.js";
-import { registerNetworkExt } from "./network-ext.js";
+import { registerNetworkExt, createWithCfg } from "./network-ext.js";
 import { parseIpv4, parseIpv4Cidr } from "./oci-nlb.js";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -203635,19 +203635,7 @@ function errorMessage(e) {
   return classified.message || String(e);
 }
 __name(errorMessage, "errorMessage");
-// 所有 /api/cfgs/:id/... 接口共用：先查配置（没有就 404），处理过程中抛出的错误统一转成 400
-function withCfg(handler) {
-  return async (c) => {
-    const row = await getCfg(c.env, c.req.param("id"));
-    if (!row) return Response.json({ error: "\u914D\u7F6E\u4E0D\u5B58\u5728" }, { status: 404 });
-    try {
-      return await handler(c, row);
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  };
-}
-__name(withCfg, "withCfg");
+var withCfg = createWithCfg(getCfg, errorMessage);
 function safeWaitUntil(c, promise) {
   const guarded = Promise.resolve(promise).catch((err) => {
     console.error("[waitUntil]", err?.message ?? err);

@@ -114,6 +114,21 @@ export function buildInlineNlbDetails({
   return details;
 }
 
+// 所有 /api/cfgs/:id/... 接口共用：先查配置（没有就 404）；处理过程中抛出的错误写进日志，并统一转成 400
+export function createWithCfg(getCfg, errorMessage) {
+  return (handler) => async (c) => {
+    const row = await getCfg(c.env, c.req.param("id"));
+    if (!row) return Response.json({ error: "配置不存在" }, { status: 404 });
+    try {
+      return await handler(c, row);
+    } catch (e) {
+      const message = errorMessage(e);
+      console.error("[api]", c.req.method, c.req.path, message);
+      return Response.json({ error: message }, { status: 400 });
+    }
+  };
+}
+
 export function registerNetworkExt(app, deps) {
   const {
     common,
@@ -137,16 +152,7 @@ export function registerNetworkExt(app, deps) {
     deleteDnsRecord,
   } = deps;
 
-  // 本文件所有接口共用：先查配置（没有就 404），处理过程中抛出的错误统一转成 400
-  const withCfg = (handler) => async (c) => {
-    const row = await getCfg(c.env, c.req.param("id"));
-    if (!row) return Response.json({ error: "配置不存在" }, { status: 404 });
-    try {
-      return await handler(c, row);
-    } catch (e) {
-      return Response.json({ error: errorMessage(e) }, { status: 400 });
-    }
-  };
+  const withCfg = createWithCfg(getCfg, errorMessage);
 
   // -------------------------------------------------------------------------
   // 1) 通用路由表管理（支持展示/删除任意存量规则；新建下拉仅列 CIDR 兼容网关）

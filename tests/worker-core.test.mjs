@@ -3175,4 +3175,33 @@ test("review fix 2: the Telegram webhook answers only after the requested action
   );
 });
 
+test("review fix 3 & 5: /api/cfgs/:id routes answer 404 for an unknown config, and 400 plus a log line when the work fails", async () => {
+  const p = await bootPanel();
+  for (const path of ["/api/cfgs/cfg_missing/instances", "/api/cfgs/cfg_missing/route-tables"]) {
+    const missing = await apiJson(p.env, p.ctx, path, { headers: p.auth });
+    assert.equal(missing.status, 404, path);
+    assert.match(missing.data.error, /配置不存在/);
+  }
+
+  const logged = [];
+  const realError = console.error;
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    for (const route of ["instances", "route-tables"]) {
+      const failed = await withMockFetch(
+        async () => jsonResponse({ code: "InternalError", message: "boom from OCI" }, 500),
+        () => apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/${route}`, { headers: p.auth })
+      );
+      assert.equal(failed.status, 400, route);
+      assert.match(failed.data.error, /boom from OCI/);
+      assert.ok(
+        logged.some((line) => line.includes(`/${route}`) && line.includes("boom from OCI")),
+        `a failing ${route} request must leave a line in the Workers log`
+      );
+    }
+  } finally {
+    console.error = realError;
+  }
+});
+
 
