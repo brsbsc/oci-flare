@@ -1413,11 +1413,10 @@ export function registerTgBot(app, deps, tgFetch = (...args) => globalThis.fetch
         console.error("[tg-bot] webhook dispatch failed:", redactBotToken(err?.message ?? err));
       });
 
-    if (execCtx && typeof execCtx.waitUntil === "function") {
-      execCtx.waitUntil(work);
-    } else {
-      await work;
-    }
+    // 应答前等操作做完：连接还在时不受 waitUntil 的 30 秒限制，换 IP 这类操作不会被掐在半路。
+    // 同时登记到 waitUntil：Telegram 提前断开时，这次操作还能再跑 30 秒
+    if (execCtx && typeof execCtx.waitUntil === "function") execCtx.waitUntil(work);
+    await work;
 
     return c.json({ ok: true });
   });

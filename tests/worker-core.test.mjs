@@ -3128,4 +3128,51 @@ test("review fix 1 & 8: a manual run is kept alive by waitUntil, and the cron ha
   );
 });
 
+test("review fix 2: the Telegram webhook answers only after the requested action has finished", async () => {
+  const p = await bootPanel();
+  let secretToken = "";
+  let sent = 0;
+  let releaseSend;
+  const sendGate = new Promise((r) => {
+    releaseSend = r;
+  });
+  await withMockFetch(
+    async (input, init) => {
+      const { u, body } = await readRequest(input, init);
+      if (u.pathname.endsWith("/setWebhook")) secretToken = body.secret_token;
+      if (u.pathname.endsWith("/sendMessage")) {
+        await sendGate;
+        sent++;
+      }
+      return jsonResponse({ ok: true, result: {} });
+    },
+    async () => {
+      const put = (key, value) => apiJson(p.env, p.ctx, "/api/sys", { method: "PUT", headers: p.auth, body: { key, value } });
+      await put("notify.tg_bot_token", "123:TOKEN");
+      await put("notify.tg_chat_id", "10001");
+      await apiJson(p.env, p.ctx, "/api/tg/webhook-config", {
+        method: "POST",
+        headers: p.auth,
+        body: { origin: "https://panel.example.com" },
+      });
+      assert.ok(secretToken);
+
+      const answer = apiJson(p.env, p.ctx, "/api/tg/webhook", {
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": secretToken },
+        body: { update_id: 1, message: { chat: { id: 10001 }, from: { is_bot: false }, text: "/help" } },
+      });
+      // 应答之后的 waitUntil 只有 30 秒；应答之前、连接还在时没有这个限制，换 IP 这类操作才不会被掐在半路
+      const first = await Promise.race([
+        answer.then(() => "answered"),
+        new Promise((r) => setTimeout(() => r("still working"), 50)),
+      ]);
+      assert.equal(first, "still working");
+      releaseSend();
+      assert.equal((await answer).status, 200);
+      assert.equal(sent, 1);
+    }
+  );
+});
+
 
