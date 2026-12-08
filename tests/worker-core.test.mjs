@@ -1163,7 +1163,9 @@ test("#2 & #11 region and compartment query params propagate end-to-end from fro
       assertLastOciScope("addSecurityRule");
 
       ociCalls.length = 0;
-      await jd.removeSecurityRule(cfg.id, "sl1", "ingress", 0, TARGET_REGION, TARGET_COMP);
+      const { item: slItem } = await jd.securityList(cfg.id, "sl1", TARGET_REGION, TARGET_COMP);
+      ociCalls.length = 0;
+      await jd.removeSecurityRule(cfg.id, "sl1", "ingress", 0, TARGET_REGION, TARGET_COMP, slItem.ingress[0].key);
       assertLastOciScope("removeSecurityRule");
 
       ociCalls.length = 0;
@@ -3202,6 +3204,27 @@ test("review fix 3 & 5: /api/cfgs/:id routes answer 404 for an unknown config, a
   } finally {
     console.error = realError;
   }
+});
+
+test("review fix 7: a security rule cannot be deleted by index alone", async () => {
+  const p = await bootPanel();
+  let updates = 0;
+  const res = await withMockFetch(
+    async (input, init) => {
+      const { method } = await readRequest(input, init);
+      if (method === "PUT") updates++;
+      return jsonResponse({ id: "sl1", ingressSecurityRules: [{ protocol: "6", source: "0.0.0.0/0" }], egressSecurityRules: [] });
+    },
+    // 部署前就开着、没刷新的旧页面不会带规则指纹
+    () =>
+      apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/security-lists/sl1/rules?direction=ingress&index=0`, {
+        method: "DELETE",
+        headers: p.auth,
+      })
+  );
+  assert.equal(res.status, 400);
+  assert.match(res.data.error, /刷新/);
+  assert.equal(updates, 0);
 });
 
 

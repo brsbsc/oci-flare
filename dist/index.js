@@ -200874,7 +200874,7 @@ async function removeSecurityRule(c, securityListId, direction, index, expectedK
   const target = direction === "ingress" ? ingress : egress;
   if (index < 0 || index >= target.length) throw new Error("\u89C4\u5219\u7D22\u5F15\u4E0D\u5B58\u5728");
   // 页面加载后规则可能已被别处改动（另一个标签页、拆除中转链路），序号会错位，不核对就会删错
-  if (expectedKey && securityRuleKey(target[index], direction) !== expectedKey) {
+  if (securityRuleKey(target[index], direction) !== expectedKey) {
     throw new Error("\u5B89\u5168\u89C4\u5219\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
   }
   target.splice(index, 1);
