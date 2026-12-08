@@ -3228,4 +3228,42 @@ test("review fix 7: a security rule cannot be deleted by index alone", async () 
   assert.equal(updates, 0);
 });
 
+test("review fix 4: a tick stays within 50 external requests even when launches succeed on the last try", async () => {
+  const p = await bootPanel();
+  let calls = 0;
+  let flexLaunches = 0;
+  await withMockFetch(
+    async (input, init) => {
+      const { method, path, body, oci } = await readRequest(input, init);
+      calls++;
+      if (!oci) return jsonResponse({ ok: true, result: {} });
+      const read = launchReadsMock(path, method);
+      if (read) return read;
+      // ARM 每轮试到第三次才成功；AMD 一直没货
+      if (path === "/instances" && body.shape.endsWith(".Flex") && ++flexLaunches % 3 === 0) {
+        return jsonResponse({ id: "ocid1.instance.oc1..ok", displayName: "vm" });
+      }
+      return jsonResponse({ code: "InternalError", message: "Out of host capacity." }, 500);
+    },
+    async () => {
+      // 每次开机成功发 3 个通知：Telegram、放货面板、频道
+      const put = (key, value) => apiJson(p.env, p.ctx, "/api/sys", { method: "PUT", headers: p.auth, body: { key, value } });
+      await put("notify.tg_bot_token", "123:TOKEN");
+      await put("notify.tg_chat_id", "10001");
+      await put("notify.boot_token", "boot-token");
+      await apiJson(p.env, p.ctx, "/api/sys/notify-channel", { method: "POST", headers: p.auth, body: { enabled: true } });
+      const ids = [];
+      for (const shape of ["ARM", "AMD", "ARM"]) ids.push(await createLaunchTask(p, { shape, targetCount: 3 }));
+      ids.forEach((id, i) => p.db.tasks.patch(id, { next_run_at: i + 1 }));
+
+      calls = 0;
+      await runCronTick(p);
+      assert.ok(calls <= 50, `one tick made ${calls} external requests`);
+      assert.equal(p.db.tasks.has(ids[0]), false, "the first task got all 3 instances and is finished");
+      const last = p.db.tasks.get(ids[2]);
+      assert.ok(last.success_count >= 1 && last.success_count < 3, "the last task launches what the budget allows, then continues next tick");
+    }
+  );
+});
+
 
