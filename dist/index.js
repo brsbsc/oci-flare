@@ -202819,11 +202819,11 @@ __name(installOciFetchTracer, "installOciFetchTracer");
 var MAX_TASKS_PER_RUN = 5;
 // shortcut: 按 Workers Free 每次触发 50 个外部请求计（留 5 个余量），用付费套餐（上限 1 万）时把它调大
 var SUBREQUEST_BUDGET = 45;
-// 开跑一个任务前要预留的请求数：抢机约 7 次加通知；换 IP 约 10 次，带网段筛选时最多重试 8 轮约 29~40 次
+// 开跑一个任务前要预留的请求数：抢机约 7 次加通知；换 IP 含释放轮询与 DNS 同步约 13~20 次，带网段筛选时最多重试 8 轮约 29~40 次
 var LAUNCH_RESERVE = 12;
 var IP_RESERVE = 20;
-// 平台的硬上限。抢机任务每多抢一台前都要确认剩余额度够用，否则留到下一轮
-var SUBREQUEST_LIMIT = 50;
+// 平台的硬上限（随 SUBREQUEST_BUDGET 同步）。抢机任务每多抢一台前都要确认剩余额度够用，否则留到下一轮
+var SUBREQUEST_LIMIT = SUBREQUEST_BUDGET + 5;
 var IP_CIDR_RESERVE = 40;
 var MAX_LAUNCH_PER_TASK = 3;
 // 与 Cron 单次最长运行时间（15 分钟）一致：锁不会在本轮还在跑时过期，避免下一轮重入导致多开
@@ -202935,8 +202935,11 @@ async function runTaskOnce(env, taskId, opts = {}) {
       const rounds = Math.min(remaining, MAX_LAUNCH_PER_TASK);
       const errors = [];
       for (let round = 0; round < rounds; round++) {
-        // 再抢一台最多要「每个可用域试一次 + 3 条通知」，额度不够就停，避免半路撞上平台上限
-        if (opts.budget && opts.budget.used + ads.length + 3 > SUBREQUEST_LIMIT) break;
+        // 再抢一台最多要「每个可用域试一次 + 3 条通知」，额度不够就停并保持到期，下一轮接着抢
+        if (opts.budget && opts.budget.used + ads.length + 3 > SUBREQUEST_LIMIT) {
+          nextDelay = 0;
+          break;
+        }
         let success = false;
         for (const ad of ads) {
           try {

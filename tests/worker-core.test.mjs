@@ -3262,8 +3262,112 @@ test("review fix 4: a tick stays within 50 external requests even when launches 
       assert.equal(p.db.tasks.has(ids[0]), false, "the first task got all 3 instances and is finished");
       const last = p.db.tasks.get(ids[2]);
       assert.ok(last.success_count >= 1 && last.success_count < 3, "the last task launches what the budget allows, then continues next tick");
+      assert.ok(last.next_run_at <= Date.now(), "a launch task cut short by the subrequest limit stays due for the next tick");
+
+      // 下一轮 Cron 应立刻把被预算截断的那台抢完，而之前因没货退避的 AMD 任务仍保持等待
+      await runCronTick(p);
+      assert.equal(p.db.tasks.has(ids[2]), false, "the deferred launch task finishes on the very next tick");
+      assert.equal(p.db.tasks.get(ids[1]).attempt_count, 1, "the capacity-failed AMD task keeps its normal backoff");
     }
   );
+});
+
+test("review fix 4b: raising SUBREQUEST_BUDGET for Workers Paid also raises SUBREQUEST_LIMIT", () => {
+  const src = fs.readFileSync("dist/index.js", "utf8");
+  const start = src.indexOf("// src/lib/runner.ts");
+  const end = src.indexOf("var LOCK_MS =", start);
+  assert.ok(start > 0 && end > start, "runner budget constants block must exist");
+  const paidBlock = src.slice(start, end).replace(/var SUBREQUEST_BUDGET = \d+;/, "var SUBREQUEST_BUDGET = 500;");
+  const { budget, limit } = new Function(`${paidBlock}\nreturn { budget: SUBREQUEST_BUDGET, limit: SUBREQUEST_LIMIT };`)();
+  assert.equal(budget, 500);
+  assert.ok(limit >= budget, `SUBREQUEST_LIMIT (${limit}) must grow with SUBREQUEST_BUDGET (${budget})`);
+});
+
+test("review fix 4c: non-CIDR IP tasks with DNS sync stay within 50 external requests per tick", async () => {
+  const p = await bootPanel();
+  const realSetTimeout = globalThis.setTimeout;
+  // 加速 waitRelease 的 1200ms 轮询等待，不改变真实请求次数
+  globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms === 1200 ? 0 : ms, ...args);
+  let calls = 0;
+  let created = 0;
+  let dnsUpdates = 0;
+  const pollsNeeded = [3, 4, 8];
+  let taskIdx = -1;
+  let pollsLeft = 0;
+  let publicIp = { id: "pub0", ipAddress: "9.9.9.0" };
+  try {
+    await withMockFetch(
+      async (input, init) => {
+        const { u, method, path, oci } = await readRequest(input, init);
+        calls++;
+        if (!oci) {
+          if (u.hostname === "api.cloudflare.com") {
+            if (method === "GET" && path.endsWith("/zones")) {
+              return jsonResponse({ success: true, result: [{ id: "z1", name: "example.com" }], result_info: { page: 1, total_pages: 1 } });
+            }
+            if (method === "GET" && path.endsWith("/dns_records")) {
+              return jsonResponse({ success: true, result: [{ id: "r1", type: "A", name: "vm.example.com", content: "9.9.9.0" }] });
+            }
+            if (method === "PUT" && path.includes("/dns_records/")) dnsUpdates++;
+            return jsonResponse({ success: true, result: { id: "r1" } });
+          }
+          return jsonResponse({ ok: true, result: {} });
+        }
+        if (path === "/vnicAttachments") {
+          taskIdx++;
+          publicIp = { id: `pub_init_${taskIdx}`, ipAddress: `9.9.9.${taskIdx}` };
+          return jsonResponse([{ vnicId: "vnic1", instanceId: `i${taskIdx}`, lifecycleState: "ATTACHED" }]);
+        }
+        if (path === "/vnics/vnic1") return jsonResponse({ id: "vnic1", isPrimary: true, privateIp: "10.0.0.2" });
+        if (path === "/privateIps") return jsonResponse([{ id: "pip1", isPrimary: true }]);
+        if (path === "/publicIps/actions/getByPrivateIpId") {
+          if (pollsLeft > 0) {
+            pollsLeft--;
+            if (pollsLeft === 0) publicIp = null;
+          }
+          return publicIp ? jsonResponse(publicIp) : jsonResponse({ code: "NotAuthorizedOrNotFound", message: "none" }, 404);
+        }
+        if (path.startsWith("/publicIps/") && method === "DELETE") {
+          pollsLeft = pollsNeeded[taskIdx] ?? 1;
+          return new Response(null, { status: 204 });
+        }
+        if (path === "/publicIps" && method === "POST") {
+          publicIp = { id: `pub${++created}`, ipAddress: `1.2.3.${created}` };
+          return jsonResponse(publicIp);
+        }
+        if (path.startsWith("/instances/")) return jsonResponse({ id: path.slice(11), displayName: "vm" });
+        return jsonResponse({});
+      },
+      async () => {
+        const put = (key, value) => apiJson(p.env, p.ctx, "/api/sys", { method: "PUT", headers: p.auth, body: { key, value } });
+        await put("notify.tg_bot_token", "123:TOKEN");
+        await put("notify.tg_chat_id", "10001");
+        await put("dns.cf_token", "cf-token");
+        const ids = [];
+        for (let i = 0; i < 3; i++) {
+          const res = await apiJson(p.env, p.ctx, `/api/cfgs/${p.cfg.id}/ip-tasks`, {
+            method: "POST",
+            headers: p.auth,
+            body: { instanceId: `ocid1.instance.oc1..i${i}`, dnsRecord: "vm.example.com" },
+          });
+          assert.equal(res.status, 200);
+          ids.push(res.data.id);
+        }
+        ids.forEach((id, i) => p.db.tasks.patch(id, { next_run_at: i + 1 }));
+
+        calls = 0;
+        await runCronTick(p);
+        assert.ok(calls <= 50, `one tick made ${calls} external requests`);
+        assert.equal(dnsUpdates, 2, "the two IP tasks that ran both synced Cloudflare DNS");
+        assert.equal(p.db.tasks.get(ids[0]).attempt_count, 1);
+        assert.equal(p.db.tasks.get(ids[1]).attempt_count, 1);
+        assert.equal(p.db.tasks.get(ids[2]).attempt_count, 0, "the third DNS-synced IP task waits for the next tick instead of crossing 50 requests");
+        assert.ok(p.db.tasks.get(ids[2]).next_run_at <= Date.now(), "the deferred IP task stays due");
+      }
+    );
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
 });
 
 
